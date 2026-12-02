@@ -150,6 +150,7 @@
          " failed " (udec (rsxvk:psh-failed rsxvk:*present-shaders*))
          " untranslated " (udec (rsxvk:psh-untranslated rsxvk:*present-shaders*))
          " textures " (udec (rsxvk:tc-uploads rsxvk:*texcache*))
+         " without a format " (udec (rsxvk:tc-no-format rsxvk:*texcache*))
          " full " (udec (rsxvk:tc-full rsxvk:*texcache*)))))
 
 (defun machine-summary (real-us)
