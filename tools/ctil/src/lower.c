@@ -2164,6 +2164,27 @@ static int test_kind(cv t)
 	return 1; /* any non-nil value is true */
 }
 
+/* the deepest nesting of brackets in the C expression E */
+static int paren_depth(const char *e)
+{
+	int d = 0, most = 0;
+	for (; e && *e; e++) {
+		if (*e == '(' || *e == '[') {
+			if (++d > most)
+				most = d;
+		} else if (*e == ')' || *e == ']')
+			d--;
+	}
+	return most;
+}
+
+/* A chain of IFs as values (a decoder's tree) nests one ?: per IF; past
+ * CTIL_IF_DEPTH brackets a C compiler refuses it (clang: 256). Such an IF,
+ * and each IF around it, is lowered as statements without nesting: the
+ * then-branch jumps past the else-branch (labels ctil_flat_N). */
+#define CTIL_IF_DEPTH 200
+#define CTIL_FLAT_MARK "ctil_flat_"
+
 static cv lw_if(fctx *c, L form, int want)
 {
 	L thenf = car(CDR(CDR(form))), elsef = car(CDR(CDR(CDR(form))));
@@ -2218,8 +2239,33 @@ static cv lw_if(fctx *c, L form, int want)
 		}
 		if (rt->k == LT_NIL)
 			rt = lt_k(LT_BOOL);
-		if (ba.n == 0 && bb.n == 0 && a.t->k != LT_BOT && b.t->k != LT_BOT)
-			return CV(fmt("(%s ? %s : %s)", test.e, conv(c, a, rt, form), conv(c, b, rt, form)), rt);
+		if (ba.n == 0 && bb.n == 0 && a.t->k != LT_BOT && b.t->k != LT_BOT) {
+			char *t = fmt("(%s ? %s : %s)", test.e, conv(c, a, rt, form), conv(c, b, rt, form));
+			if (paren_depth(t) <= CTIL_IF_DEPTH)
+				return CV(t, rt);
+		}
+		if ((bb.n && strstr(bb.p, CTIL_FLAT_MARK)) || paren_depth(a.e) > CTIL_IF_DEPTH / 2 ||
+		    paren_depth(b.e) > CTIL_IF_DEPTH / 2) {
+			char *res = newtmp(c, "r"), *done = newtmp(c, CTIL_FLAT_MARK);
+			emit(c, "%s %s;", lt_ctype(rt), res);
+			emit(c, "if (%s) {", cond_text(test.e));
+			if (ba.n)
+				sb_add(c->out, ba.p);
+			if (a.t->k != LT_BOT)
+				emit(c, "\t%s = %s;", res, conv(c, a, rt, form));
+			emit(c, "\tgoto %s;", done);
+			emit(c, "}");
+			if (bb.n) {
+				/* the else-branch's statements one level up: no nesting */
+				sb_add(c->out, bb.p);
+			}
+			if (b.t->k != LT_BOT)
+				emit(c, "%s = %s;", res, conv(c, b, rt, form));
+			emit(c, "%s:;", done);
+			free(ba.p);
+			free(bb.p);
+			return CV(res, rt);
+		}
 		{
 			char *res = newtmp(c, "r");
 			emit(c, "%s %s;", lt_ctype(rt), res);
@@ -3903,8 +3949,9 @@ static void emit_init(sbuf *b, L v, lt *t, L form)
 /* ---- program ------------------------------------------------------------------------ */
 
 /* the globals of the description's state (CORE::*CTIL-STATE*, set by
- * define-state: package names and symbols) as <prefix>_state[], ended by a
- * null name, for a resolute's save states; only the end when it is not set */
+ * define-state: package names and symbols), less CORE::*CTIL-STATE-EXCEPT*'s,
+ * as <prefix>_state[], ended by a null name, for a resolute's save states;
+ * only the end when it is not set */
 static int in_state(L sym, L parts)
 {
 	for (; CONSP(parts); parts = CDR(parts)) {
@@ -3919,12 +3966,13 @@ static int in_state(L sym, L parts)
 
 static void emit_state(FILE *out)
 {
-	L st = sym_in("CORE", "*CTIL-STATE*");
+	L st = sym_in("CORE", "*CTIL-STATE*"), ex = sym_in("CORE", "*CTIL-STATE-EXCEPT*");
 	L parts = st && (st->u.s.flags & SF_BOUND) ? st->u.s.value : NIL;
+	L except = ex && (ex->u.s.flags & SF_BOUND) ? ex->u.s.value : NIL;
 	gvar *g;
 	fprintf(out, "const struct ctil_state_var " PFX "state[] = {\n");
 	for (g = gvars; g; g = g->next)
-		if (in_state(g->sym, parts))
+		if (in_state(g->sym, parts) && !in_state(g->sym, except))
 			fprintf(out, "\t{\"%s\", &%s, sizeof %s},\n", g->cname, g->cname, g->cname);
 	fprintf(out, "\t{0, 0, 0}\n};\n\n");
 }

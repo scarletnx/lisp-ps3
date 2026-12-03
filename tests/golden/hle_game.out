@@ -20,6 +20,21 @@ ok game data
 ok game data title id
 ok permit: game data
 ok bad data type
+ok create without a check
+ok create after a boot check
+ok new data: none
+ok create, no init
+ok create
+ok temporary directories
+ok create twice
+ok permit: created
+ok moved
+ok new data: there
+ok its title id
+ok its title
+ok its version
+ok create over data
+ok create after a disc data check
 ok clear before mount
 ok mount: fresh cache
 ok mount again: kept
@@ -39,4 +54,18 @@ ok unlink again
 ok unlink a directory
 ok rmdir
 ok unlink outside
+ok fsync
+ok fsync closed
+ok fsync read-only
+ok free hdd0
+ok free hdd1
+ok free hdd1 file
+ok free usb
+ok free disc
+ok free app_home
+ok free root
+ok free //
+ok free long
+ok free unknown
+ok free null
 [exit 0]

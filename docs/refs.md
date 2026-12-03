@@ -229,7 +229,17 @@ they belong to.
   forms) and src/isa/sm86/gen/enc.lisp (355 forms) as committed are what
   sailscaf writes from this commit, byte for byte. The input is not pinned
   (`XSPE_SCARLETNX_DIR`): a later commit is cited here when a regeneration
-  changes a file.
+  changes a file. Its PS Vita driver at commit
+  `9ef32632dafe236dc06939e93b9ac1e3a4e366fd` (2026-11-29), read for facts
+  and behaviour, not translated (src/sys/vita): `docs/platforms/vita/README.md`,
+  `src/vita/loader/image.c` (the SELF, the SCE ELF, the relocation formats,
+  the import stubs and variable references), `src/vita/runtime/process.c`,
+  `process.h` and `main.c` (the memory map, the module_start chain, the
+  shipped modules' places), `src/vita/hle/*.c` (what each system function
+  answers), and `src/vita/hle/*.hook`, which the build reads
+  (cmake/vita.cmake, tools/vnidgen, written for xspe): the NIDs, names and
+  signatures of the system's functions. Copyright the ScarletNX
+  contributors, GPL-3.0-or-later.
 - **[SAILARM]** sail-arm, https://github.com/rems-project/sail-arm, commit
   `5416ef6b43e9527c38dc71fb752259c1d01a47e1`, the Armv9.4-A model
   (`arm-v9.4-a/src/instrs64.sail`, `v8_base.sail`): Arm's ASL translated to
@@ -271,6 +281,129 @@ they belong to.
   hos.svc). The executable formats of src/sys/horizon/loader and the SVC
   numbers.
 
+### PlayStation Vita (src/sys/vita)
+
+- **[VITADEVWIKI]** The PS Vita developer wiki, https://wiki.henkaku.xyz/vita,
+  the pages "SELF File Format", "SCE ELF", "System File Object (SFO) (PSF)"
+  and "ScePower" as of 2026-12-02 (a wiki: no revision is pinned; the
+  formats are checked against [SCARLETNX]'s image.c and the games' files).
+  The SELF header's offsets and segment infos, the module info, the import
+  and export tables, the relocation entry formats, param.sfo.
+- **[VITAHEADERS]** vitasdk, vita-headers, https://github.com/vitasdk/vita-headers,
+  MIT. `include/psp2/kernel/*.h`, `io/*.h`, `ctrl.h`, `display.h`, `rtc.h`:
+  the structures, flags and error codes of the system's functions; `db/360/*.yml`
+  (firmware 3.60): the names of the NIDs that [SCARLETNX]'s .hook files do
+  not have (sceKernelGetStdin, sceKernelGetStdout, sceKernelGetStderr,
+  sceKernelGetModuleInfoByAddr, _sceUlobjMgrRegisterLibultProtocolRevision,
+  sceDisplayGetVcount), looked up as of 2026-12-02. [SCARLETNX]'s NIDs are
+  vita-headers'. `include/psp2/gxm.h` at commit
+  `c00157c2abd6dfa05c126e7f2f4efb29e8431ba6` (2026-12-02): SceGxm's error
+  codes and enumerations (texture, colour, depth and attribute formats and
+  their swizzles, the texture types, filters and address modes, depth and
+  stencil functions and operations, cull, polygon, region clip and primitive
+  modes, blend factors and functions, the parameter categories, types and
+  semantics) and its structures' layouts (src/isa/gxm, src/sys/vita/hle/gxm.lisp).
+  At commit `c00157c2abd6dfa05c126e7f2f4efb29e8431ba6`
+  (2026-11-11): `db/360/*.yml`, the 717 names of src/sys/vita/nidmore.lisp;
+  `include/psp2/fiber.h`, `touch.h`, `motion.h`, `ctrl.h`, `common_dialog.h`,
+  `message_dialog.h`, `ime_dialog.h`, `savedata_dialog.h`, `apputil.h`,
+  `registrymgr.h`, `sysmodule.h`, `audioout.h`, `audioin.h`, `ngs.h`,
+  `net/*.h`, `np/*.h`, `kernel/modulemgr.h`, `io/dirent.h` and
+  `psp2common/kernel/*.h`: the structures, constants and error codes of the
+  functions in src/sys/vita/hle.
+- **[VITATOOLCHAIN]** vitasdk, vita-toolchain, https://github.com/vitasdk/vita-toolchain,
+  `src/sce-elf.h` (MIT): the layouts of `sce_module_info_raw`, the import
+  and export entries (`sce_module_imports_raw`, `_short_raw`,
+  `sce_module_exports_raw`) and the relocation entries.
+- **[AAPCS32]** Arm. *Procedure Call Standard for the Arm Architecture*,
+  `aapcs32/aapcs32.rst` of https://github.com/ARM-software/abi-aa (2024Q3):
+  6.1.2 (the base standard's parameter passing), 6.5 (the VFP variant's
+  co-processor registers, back-filling), the results' places, as
+  tools/vnidgen lays the HLE's arguments out.
+- **[AAELF32]** Arm. *ELF for the Arm Architecture*, `aaelf32/aaelf32.rst` of
+  the same repository (2024Q3), 5.6: the relocation codes
+  src/sys/vita/loader/reloc.lisp applies (ABS32, REL32, PREL31, the
+  branches, MOVW and MOVT in A32 and Thumb, TARGET1, TARGET2, V4BX).
+- **[ARMARM]** Arm. *Arm Architecture Reference Manual for A-profile
+  architecture*, DDI 0487 K.a: TPIDRURO (CP15 c13, c0, 3), the user
+  read-only thread ID register the Vita's kernel points at a thread's TLS.
+- **[FFMPEG]** FFmpeg 9.0.2 (the release cpmfile.json pins, its hash
+  there), LGPL-2.1-or-later, `libavcodec/atrac9tab.h`: ATRAC9's sample
+  rates by index (`at9_tab_samplerates`), samples a frame
+  (`at9_tab_sri_frame_log2`) and channel layouts (`at9_block_layout`),
+  which src/sys/vita/hle/audiodec.lisp reads from a configuration word;
+  `libavcodec/atrac9dec.c`: the extradata it takes (12 bytes, the
+  configuration at 4) and the block size.
+- **[C99]** ISO/IEC 9899:1999, *Programming languages - C*, 7.19.6.1 (the
+  fprintf conversions f F e E g G a A, their flags, width and precision),
+  which src/sys/vita/hle/clib.lisp's formatted output follows; checked
+  against the host's libc on 13 formats (tests/sys/vita/sys.s).
+
+### The PS Vita's GPU shaders (src/isa/usse, src/isel/ussespv*.lisp)
+
+- [SCARLETNX] at commit `9ef32632dafe236dc06939e93b9ac1e3a4e366fd`
+  (2026-11-29), its `src/vita/gpu/`: `usse.decode` (the encodings, which
+  are Vita3K's patterns: written as src/isa/usse's DEFUSSE strings),
+  `sail/usse*.sail` (what each instruction computes, the operand decode of
+  each: written by hand as the OPS- functions and bodies), `usse.c` (the
+  operand model: banks, doubled registers, the internal registers, the
+  swizzle tables, loads, stores, packing, repeats, predicates, the walk of
+  a program's blocks, the GXP interface), `usse_constants.inc` (the
+  FPCONSTANT tables), `gxp.h` (the GXP layout), `sail/usse_mem_spirv.h`
+  (the gather's register layout and weights). GPL-3.0-or-later; ScarletNX
+  ported them from [VITA3K] (GPL-2.0-or-later).
+- [VITA3K] at commit `f68b6ee` (2026), read for facts: the patterns of
+  `vita3k/shader/src/usse_translator_entry.cpp` for SOP3, I8MAD, VLDST,
+  SMP, PHAS, NOP, BR, SMLSI, SMBO, KILL, LIMM, DEPTHF and SPEC (tests/isa/usse
+  checks the fixed bits of ours against them); `translator/alu.cpp` sop3
+  (its operands, selectors, complements and operations); `translator/data.cpp`
+  vldst (the store: op 2, src2 the data, the address and REG_INDEX_BASE);
+  `translator/texture.cpp` smp (sb_mode 2 ".info", dim 3 a cube). Vita3K
+  has no semantics for I8MAD, I8MAD2, a call or a return: xspe refuses them.
+- No document of the SGX's USSE from Imagination is used: none is public.
+  What no source gives is marked *(unverified)* in the files.
+
+### AArch32 (src/isa/a32: the Switch's Cortex-A57, the PS Vita's Cortex-A9)
+
+- **[INSTRS32]** sail-arm's AArch32 instructions,
+  `arm-v9.4-a/src/instrs32.sail` at [SAILARM]'s commit
+  `5416ef6b43e9527c38dc71fb752259c1d01a47e1` (copyright Arm Limited and its
+  authors, BSD-3-Clause-Clear). The decode clauses `tools/sailscaf --arm32`
+  makes src/isa/a32/gen/enc.lisp from (1020 encodings: the roots of
+  `tools/sailscaf/a32.roots`), and the decode and execute functions the
+  semantics are written from, which gen/stubs.lisp quotes.
+- **[ARMARM7]** Arm Limited. *ARM Architecture Reference Manual, ARMv7-A
+  and ARMv7-R edition*, ARM DDI 0406C.d, 2018.
+  https://developer.arm.com/documentation/ddi0406/cd/. The ARMv7-A the a9
+  model is (src/isa/a32/model/a9.lisp): PL0's CP15 registers (B4.1), the
+  VFPv3 and Advanced SIMD pseudocode where ARMv8 changed it (FPRecipStep,
+  FPRSqrtStep not fused: A2.7.6; the FPSCR's Len and Stride: A2.7.4), the
+  exclusive monitors (A3.4).
+- **[ARMARM-A]** Arm Limited. *Arm Architecture Reference Manual for
+  A-profile architecture*, ARM DDI 0487 (the AArch32 chapters, G and
+  J1; [INSTRS32] is its Armv9.4-A pseudocode in Sail).
+  https://developer.arm.com/documentation/ddi0487/. The a57 model's ARMv8.0
+  AArch32 (src/isa/a32/model/a57.lisp).
+- **[A9TRM]** Arm Limited. *Cortex-A9 Technical Reference Manual*, revision
+  r4p1, ARM DDI 0388I, 2012.
+  https://developer.arm.com/documentation/ddi0388/i/. The Cortex-A9's
+  implementation choices: no generic timer, no hardware divide, the CP15
+  registers PL0 reaches.
+- **[A9FPU]** Arm Limited. *Cortex-A9 Floating-Point Unit Technical
+  Reference Manual*, revision r4p1, ARM DDI 0408I, 2012.
+  https://developer.arm.com/documentation/ddi0408/i/. VFPv3-D32 with the
+  half-precision conversions; no trapped FP exceptions (the FPSCR's enables
+  RAZ/WI); the short vectors not supported.
+- **[A9NEON]** Arm Limited. *Cortex-A9 NEON Media Processing Engine
+  Technical Reference Manual*, revision r4p1, ARM DDI 0409I, 2012.
+  https://developer.arm.com/documentation/ddi0409/i/. The Advanced SIMD
+  the a9 model has, with its half-precision conversions.
+- **[A57TRM]** Arm Limited. *Cortex-A57 MPCore Processor Technical Reference
+  Manual*, revision r1p3, ARM DDI 0488H, 2016.
+  https://developer.arm.com/documentation/ddi0488/h/. The a57 model: the
+  optional features it has (CRC32, the Cryptographic Extension), no trapped
+  FP exceptions.
+
 ### PlayStation 5 (src/sys/ps5, src/isa/rdna)
 
 - **[RDNA2ISA]** Advanced Micro Devices. *"RDNA 2" Instruction Set
@@ -299,6 +432,12 @@ they belong to.
 - **[ECMA119]** Ecma International. *ECMA-119, Volume and File Structure of
   CDROM for Information Interchange* (= ISO 9660). Disc images, directory
   records, multi-extent files (src/lib/iso.lisp). *Edition not pinned.*
+- **[JOLIET]** Microsoft Corporation. *Joliet Specification: CD-ROM
+  Recording Spec ISO 9660:1988 Extensions for Unicode*, version 1, 1995
+  *(unverified: from memory)*: a supplementary volume descriptor whose
+  escape sequence is "%/@", "%/C" or "%/E" holds a directory tree with
+  UCS-2 big-endian names (src/lib/iso.lisp); a PS3 disc image read here
+  has one, with names its primary tree cannot hold.
 - **[ECMA130]** Ecma International. *ECMA-130, Data interchange on read-only
   120 mm optical data disks (CD-ROM)*, 2nd edition, June 1996. The 2352-byte
   raw sector (sync, header, the Mode 2 subheader before 2048 bytes of user
@@ -434,6 +573,20 @@ they belong to.
 These are read for facts only (encodings, numbers, observed behaviour); their
 code is never translated or copied. Cite the file and the commit.
 
+- **[VITA3K]** Vita3K, https://github.com/Vita3K/Vita3K, GPL-2.0-or-later,
+  commit `f68b6ee` for the shader facts (src/isa/usse, above):
+  read for facts only, through [SCARLETNX], whose image.c follows its
+  `vita3k/modules` relocation and import stub handling (the stub that the
+  loader fills with MOVW, MOVT and BX R12) and whose GXM and USSE parts are
+  ported from it. Nothing of it is in src/sys/vita. The PS Vita GPU's facts
+  (src/isa/gxm: the swizzled and tiled layouts, the levels' and cube faces'
+  places, SceGxmTexture's control words, the GXP header and parameters) come
+  through [SCARLETNX]'s src/vita/gpu at commit
+  `9ef32632dafe236dc06939e93b9ac1e3a4e366fd` (2026-11-29: gxm.h, gxp.h,
+  texture.h, render.c, swizzle.glsl), which cites Vita3K at commit f68b6ee
+  (*unverified* here: Vita3K itself was not read); its src/vita/hle/gxm.c
+  for SceGxm's answers (src/sys/vita/hle/gxm.lisp, written again in Lisp).
+
 - **[GCCINT11]** Free Software Foundation. *GNU Compiler Collection (GCC)
   Internals*, for GCC 11.1.0, section 18.15 "Condition Code Status" with
   18.15.1 "Representation of condition codes using (cc0)" and 18.15.2
@@ -479,7 +632,73 @@ code is never translated or copied. Cite the file and the commit.
   Used for: the PS3 key tables (src/sys/ps3/loader/keys.lisp), the disc
   region table and its crypto (`rpcs3/Loader/ISO.cpp`), the Cell `fres` /
   `frsqrte` estimate tables, RSX method and format numbers, LV2 syscall
-  numbers and error codes. The RSX programs (src/isa/rsx/vp.lisp, fp.lisp,
+  numbers and error codes. The HLE's checks, error codes and structure
+  layouts (paths below `rpcs3/Emu/Cell/`):
+  * LV2's mmapper (src/sys/ps3/lv2/mmapper.lisp): syscalls 329-337
+    (`lv2/sys_mmapper.cpp`), where areas are searched
+    (`rpcs3/Emu/Memory/vm.cpp`, `_find_map`), the IPC key rules
+    (`lv2/sys_sync.h`, `lv2_obj::create`), sysPrxForUser's wrappers
+    (`Modules/sys_mmapper_.cpp`);
+  * cellFs's fsync and free space (src/sys/ps3/lv2/fs.lisp):
+    `lv2/sys_fs.cpp` (`sys_fs_fsync`, `sys_fs_disk_free`, fcntl
+    0xC0000002, the mount points' block sizes), `Modules/cellFs.cpp`;
+  * cellGame's game data creation (src/sys/ps3/lv2/game.lisp):
+    `Modules/cellGame.cpp` (`cellGameCreateGameData`,
+    `cellGameContentPermit`), `Modules/cellGame.h`;
+  * cellKb and cellMouse with nothing connected
+    (src/sys/ps3/lv2/kbmouse.lisp): `Modules/cellKb.cpp`, `cellKb.h`,
+    `Modules/cellMouse.cpp`, `cellMouse.h`, `Emu/Io/Keyboard.h`;
+  * cellRtc (src/sys/ps3/lv2/rtc.lisp): `Modules/cellRtc.cpp`, `cellRtc.h`
+    (the tick and its Unix epoch, `CellRtcDateTime`, the checks);
+  * libnet and cellNetCtl with no network (src/sys/ps3/lv2/net.lisp):
+    `Modules/sys_net_.cpp`, `sys_net_.h`, `Modules/cellNetCtl.cpp`,
+    `cellNetCtl.h`;
+  * sceNp and sceNpCommerce2 offline (src/sys/ps3/lv2/np.lisp):
+    `Modules/sceNp.cpp`, `sceNp.h`, `Modules/sceNpCommerce2.cpp`,
+    `sceNpCommerce2.h`;
+  * sceNpTrophy's game info and unlock state (src/sys/ps3/lv2/trophy.lisp):
+    `Modules/sceNpTrophy.cpp`, `sceNpTrophy.h`;
+  * `cellGcmSetTileInfo` (src/sys/ps3/lv2/gcmsys.lisp): `Modules/cellGcmSys.cpp`;
+  * the GCM user command and `cellGcmSetFlipImmediate`'s id check
+    (src/isa/rsx/nv406e.lisp, src/sys/ps3/lv2/gcmsys.lisp):
+    `rpcs3/Emu/RSX/rsx_methods.cpp` (`user_command`), `Modules/cellGcmSys.cpp`;
+  * PS3 discs read by their Joliet tree (src/lib/iso.lisp):
+    `rpcs3/Loader/ISO.cpp` (`iso_parse_file_system`).
+  * cellSpurs (src/sys/ps3/lv2/spurs.lisp): `Modules/cellSpurs.h`,
+    `Modules/cellSpurs.cpp`, `Modules/cellSpursSpu.cpp` (the instance and
+    taskset layouts and checks, a task's info, its local store at start:
+    the kernel context at 0x100, the taskset policy module's at 0x2700, its
+    registers, the taskset system calls), `SPUThread.cpp` (an SPU thread's
+    send_event and throw_event through its mailboxes, the event's source
+    and data).
+  * SPURS LF queues (src/sys/ps3/lv2/spurs.lisp): `Modules/cellSync.h`,
+    `Modules/cellSync.cpp` (the CellSyncLFQueue layout, its checks and its
+    initial state per direction; the version 1 push of the other
+    directions: `_cellSyncLFQueueGetPushPointer`, `CompletePushPointer`),
+    `Modules/cellSpurs.cpp` (an LF queue's errors as SPURS task errors,
+    `SyncErrorToSpursError`). RPCS3 has nothing of SPURS queues
+    (`cellSpursQueue*`): their layout and protocol (the counters and their
+    open state, the waiter lists, which waiter the PPU signals) were
+    measured by running a game task's own push code on queue states. RPCS3 leaves the ANY2ANY push and pop
+    unimplemented; the ANY2ANY protocol the HLE follows (pointers, the
+    waiter word and slots, which waiter a push signals) was measured
+    instead, by running a game task's own libsync code (getting and
+    completing a pop pointer) in an SPU interpreter on queue states, and
+    checking 1627 pops and 472 waits against a model of the push.
+  * `sys_spu_initialize` (src/sys/ps3/lv2/spu.lisp): `lv2/sys_spu.cpp`
+    (at most 5 raw SPUs);
+  * SPURS job chains (src/sys/ps3/lv2/spursjob.lisp): `Modules/cellSpurs.h`,
+    `Modules/cellSpurs.cpp` (the job chain, its attribute and guard
+    layouts, the command words, the checks and codes; RPCS3 has no job
+    manager). What a job sees (its descriptor's header and DMA lists, its
+    binary's entry at 0x10, its context's fields) was read from a game's
+    job binaries and descriptors.
+  * SPURS event flags (src/sys/ps3/lv2/spurs.lisp): `Modules/cellSpurs.h`,
+    `Modules/cellSpurs.cpp` (the CellSpursEventFlag layout, its checks, the
+    attach's queue and SPU port, a PPU waiter's mask, slot and pending
+    receive, the events the SPU side leaves for it).
+
+  The RSX programs (src/isa/rsx/vp.lisp, fp.lisp,
   src/isel/rsxspvt.lisp): the vertex program's word layout and opcodes
   (`rpcs3/Emu/RSX/Program/RSXVertexProgram.h`), its semantics, writeback and
   control flow (`VertexProgramDecompiler.cpp`,

@@ -21,6 +21,9 @@
 ;;;;     or the end of a sleep) and due timers fire. When no thread is ready
 ;;;;     the clock jumps to the next deadline; with none, the run stops:
 ;;;;     SCHED-STOP-DEADLOCK if threads wait, SCHED-STOP-EXIT if none is left.
+;;;;   * The SPUs the HLE runs (spu.lisp) run after each slice, as many
+;;;;     instructions as it ran; with no thread ready they run alone, a
+;;;;     quantum a turn, counted against MAX, the clock moving with them.
 ;;;;   * HLE traps and sc are dispatched here, as ldr-run does, to stop at
 ;;;;     what is not implemented; the call has run (r3 holds
 ;;;;     *HLE-UNIMPLEMENTED-RESULT*), so calling sched-run again goes on.
@@ -184,7 +187,8 @@
                    ((= r 2) (setq *sched-stop* sched-stop-syscall-unknown)))))
           (t
            (setq ran (sched-step cpu (- budget n)))
-           (when (/= (ppu-exc cpu) 0) (setq *sched-stop* sched-stop-exception)))))
+           (when (/= (ppu-exc cpu) 0) (setq *sched-stop* sched-stop-exception))))
+        (unless (= *watch-len* 0) (watch-check watch-ppu (ppu-thread-id slot) pc)))
       (setq n (+ n ran) *sched-steps* (wrap 64 (+ *sched-steps* ran)))
       (cond ((= *hle-stop* hle-stop-thread) (setq *hle-stop* hle-stop-none))
             ((= *hle-stop* hle-stop-process) (setq *sched-stop* sched-stop-exit))))
@@ -272,7 +276,16 @@
       (host-write-dec (aref *thr-prio* i))
       (host-write-string " pc ")
       (host-write-hex (ppu-pc (thr-cpu i)) 8)
-      (host-newline))))
+      (host-write-string " lr ")
+      (host-write-hex (ppu-lr (thr-cpu i)) 8)
+      (host-newline)))
+  ;; the event queues holding events nobody took
+  (dotimes (i obj-max)
+    (when (and (= (aref *obj-kind* i) obj-equeue) (> (eq-count i) 0))
+      (lib:say 0 "  equeue " (hex (obj-id i) 8) " (name " (hex (aref *obj-name* i) 16) ") holds " (udec (eq-count i))
+               " events")))
+  (spu-report)
+  (gcm-report))
 
 (defun sched-run (boot max)
   "run the process's threads for at most MAX instructions -> the number
@@ -290,18 +303,33 @@
     (when (or (>= *sched-ran* max) (>= (clock-now) *sched-until*))
       (setq *sched-stop* sched-stop-max-steps)
       (return))
-    (plat-tick)                         ; the RSX, vblanks, audio, handlers
+    (let ((t0 (time-mark)))
+      (plat-tick)                       ; the RSX, vblanks, audio, handlers
+      (setq *time-plat* (+ *time-plat* (- (time-mark) t0))))
+    (unless (= *time-log* 0) (time-flip-check))
+    (unless (= *watch-len* 0) (watch-check watch-platform 0 0))
     (sched-expire (clock-now))
     (let ((slot (sched-pick)))
-      (if (< slot ppu-thread-max)
-          (progn
-            (setq *sched-idle* 0)
-            (setq *sched-ran* (+ *sched-ran* (sched-slice slot (sched-budget (- max *sched-ran*))))))
-          (let ((next (sched-next-deadline)))
-            (setq *sched-idle* (+ *sched-idle* 1))
-            (cond ((and (/= next no-deadline) (< *sched-idle* sched-idle-max))
-                   (clock-advance-to (min next *sched-until*)))
-                  ((sched-waiting-p) (setq *sched-stop* sched-stop-deadlock))
-                  (t (setq *sched-stop* sched-stop-exit)))))))
+      (cond
+        ((< slot ppu-thread-max)
+         (setq *sched-idle* 0)
+         (let* ((t0 (time-mark)) (n (sched-slice slot (sched-budget (- max *sched-ran*)))) (t1 (time-mark)))
+           (setq *sched-ran* (+ *sched-ran* n))
+           ;; the SPUs keep pace with the PPU (spu.lisp)
+           (spu-tick (max n 1))
+           (setq *time-ppu* (+ *time-ppu* (- t1 t0)) *time-spu* (+ *time-spu* (- (time-mark) t1)))))
+        ((spu-busy-p)
+         ;; only SPUs run: they count against MAX, and time passes with them
+         (setq *sched-idle* 0)
+         (let* ((t0 (time-mark)) (n (spu-tick spu-quantum)))
+           (setq *sched-ran* (+ *sched-ran* n) *time-spu* (+ *time-spu* (- (time-mark) t0)))
+           (clock-advance-to (+ (clock-now) (max 1 (floor n *clock-ipus*))))))
+        (t
+         (let ((next (sched-next-deadline)))
+           (setq *sched-idle* (+ *sched-idle* 1))
+           (cond ((and (/= next no-deadline) (< *sched-idle* sched-idle-max))
+                  (clock-advance-to (min next *sched-until*)))
+                 ((sched-waiting-p) (setq *sched-stop* sched-stop-deadlock))
+                 (t (setq *sched-stop* sched-stop-exit))))))))
   (when (/= *sched-log* 0) (sched-report))
   *sched-ran*)

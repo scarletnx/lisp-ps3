@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The PS Vita (src/sys/vita), in a build of it (XSPE_MACHINE=vita): the emulator binary on
+# - vita_load: a game made from this directory's assembly (mkfix.cmake: llvm-mc, ld.lld, vitapack.c; no game
+#   content): the update's eboot over the game's, a SELF with a compressed segment, a relocatable module as a plain
+#   ELF; its imports bound to the module (two functions, a variable), the HLE and an unknown NID; the SCE relocations
+#   (ABS32 in both segments, a Thumb MOVW/MOVT pair, read back with --peek); both module_starts run, the program
+#   prints a line it formatted with sceClibSnprintf (variadic arguments in registers and on the stack) and exits
+#   with the sum it computed through the imports (0x11240). Without llvm-mc or ld.lld it is not added.
+# - vita_gxm: gxm.s (our own Thumb code and GXP programs) draws two scenes through SceGxm and its display queue
+#   (a flat triangle; then a quad sampling an 8 x 8 swizzled texture over it), run headless on the device: the
+#   two frames' hashes (--frame-hashes) and the exit status 0x6D. Skipped with no Vulkan device. Its programs are
+#   drawn by the stub of the USSE translation (src/isel/gxmvkus.lisp): at the merge with vita-usse the hashes
+#   change.
+# - vita_game: a game the user has (XSPE_TEST_VITA_GAME: its folder, ux0:app/<title ID>, its update beside it), run
+#   for a few million instructions: the loader's counts and image hash as tests/sys/vita/game.txt has them for
+#   LittleBigPlanet (PCSA00017 with its update 1.22). Skipped when the folder is not there.
+if(NOT XSPE_MACHINE STREQUAL "vita" OR NOT TARGET ${XSPE_PREFIX})
+    return()
+endif()
+set(vt_t ${CMAKE_CURRENT_LIST_DIR})
+find_program(XSPE_LLVM_MC llvm-mc)
+find_program(XSPE_LD_LLD ld.lld)
+if(XSPE_LLVM_MC AND XSPE_LD_LLD)
+    set(vt_out ${CMAKE_CURRENT_BINARY_DIR}/vita)
+    add_test(NAME vita_fixtures
+        COMMAND ${CMAKE_COMMAND} -DMC=${XSPE_LLVM_MC} -DLD=${XSPE_LD_LLD} -DCC=${CMAKE_C_COMPILER}
+            -DSRC=${vt_t} -DOUT=${vt_out} -P ${vt_t}/mkfix.cmake)
+    set_tests_properties(vita_fixtures PROPERTIES FIXTURES_SETUP vita_fix)
+    add_test(NAME vita_load COMMAND $<TARGET_FILE:${XSPE_PREFIX}> --headless --no-gpu --deterministic --insns 1M
+        --peek 0x71001000 ${vt_out}/app/TEST00001)
+    set_tests_properties(vita_load PROPERTIES FIXTURES_REQUIRED vita_fix
+        PASS_REGULAR_EXPRESSION "2 modules, 5 exports, 13 relocations; imports: 2 from modules, 3 HLE, 1 unknown \\(1 functions\\); variables: 1 from modules, 0 HLE, 0 unknown.*unknown SceNope::NID DEADBEEF.*vita_load: \\[abc -42 0001f z  \\|\\].*the program exited \\(00011240\\).*peek 71001000 00001234\npeek 71001004 00000007\npeek 71001008 71000005")
+    add_test(NAME vita_gxm COMMAND $<TARGET_FILE:${XSPE_PREFIX}> --headless --deterministic --insns 50M
+        --frame-hashes ${vt_out}/app/TEST00003)
+    set_tests_properties(vita_gxm PROPERTIES FIXTURES_REQUIRED vita_fix RUN_SERIAL TRUE
+        SKIP_REGULAR_EXPRESSION "run: no presenter"
+        PASS_REGULAR_EXPRESSION "frame 2 shown 1 hash 78D5787EAF7F79C5\nframe 3 shown 2 hash 29ED27F381A1B2C5\n.*the program exited \\(0000006D\\)")
+    # vita_sys: sys.s calls the HLE's functions from a table and prints each result (tests/sys/vita/sys.txt holds
+    # the lines, in order; sys.pad the pad script, tropconf.sfm its trophy set; its memory card emptied by
+    # vita_fixtures): SceFiber, SceTouch, SceMotion, SceCtrl, SceNpTrophy, SceAppUtil, SceSysmodule, SceCommonDialog
+    file(READ ${vt_t}/sys.txt vt_sys)
+    string(STRIP "${vt_sys}" vt_sys)
+    string(REGEX REPLACE "([][+.*?()^$|\\\\])" "\\\\\\1" vt_sys "${vt_sys}")
+    string(REPLACE "\n" "\n.*" vt_sys "${vt_sys}")
+    add_test(NAME vita_sys COMMAND $<TARGET_FILE:${XSPE_PREFIX}> --headless --no-gpu --deterministic --insns 20M
+        --pad-script ${vt_t}/sys.pad --fs-root ${vt_out}/fs ${vt_out}/app/TEST00002)
+    set_tests_properties(vita_sys PROPERTIES FIXTURES_REQUIRED vita_fix
+        PASS_REGULAR_EXPRESSION "${vt_sys}.*the program exited \\(00000000\\)")
+endif()
+set(XSPE_TEST_VITA_GAME "/tank/vita/LittleBigPlanet/app/PCSA00017" CACHE PATH
+    "a Vita game's folder (ux0:app/<title ID>) for vita_game; its update at ../../patch/<title ID>")
+file(READ ${vt_t}/game.txt vt_game)
+string(STRIP "${vt_game}" vt_game)
+add_test(NAME vita_game COMMAND ${CMAKE_COMMAND} -E env
+    sh -c "test -d \"$1\" || { echo SKIP: no game at $1; exit 0; }; exec \"$0\" --headless --no-gpu --deterministic --insns 5M \"$1\""
+    $<TARGET_FILE:${XSPE_PREFIX}> ${XSPE_TEST_VITA_GAME})
+set_tests_properties(vita_game PROPERTIES LABELS disc SKIP_REGULAR_EXPRESSION "SKIP: "
+    PASS_REGULAR_EXPRESSION "${vt_game}")
+# vita_game_gxm: the same game, headless with the GPU, 1500M instructions: its draws through SceGxm and the
+# presenter, none skipped, no program failed, frames shown by its display queue (counts only: no frame of a game
+# is kept). With the presenter the run stops a slice or a few later than without (1770M or 1788M instructions in
+# two runs), so the counts are not compared exactly
+add_test(NAME vita_game_gxm COMMAND ${CMAKE_COMMAND} -E env
+    sh -c "test -d \"$1\" || { echo SKIP: no game at $1; exit 0; }; exec \"$0\" --headless --deterministic --insns 1500M \"$1\""
+    $<TARGET_FILE:${XSPE_PREFIX}> ${XSPE_TEST_VITA_GAME})
+set_tests_properties(vita_game_gxm PROPERTIES LABELS disc RUN_SERIAL TRUE SKIP_REGULAR_EXPRESSION "SKIP: |run: no presenter"
+    PASS_REGULAR_EXPRESSION "gxmvk: draws 1[0-9][0-9], skipped 0 \\(.*modules [0-9]+ made 0 failed.*frame buffers set [0-9]+, shown [1-9][0-9]")

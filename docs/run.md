@@ -65,6 +65,8 @@ SELF, or a plain PPU ELF.
 | `--control-log FILE` | log the control mode's pad commands with their frames: a pad script |
 | `--load-state FILE` | start from a save state (below, "Save states") |
 | `--peek ADDR` | at the end: 64 guest words from ADDR, for a disassembler |
+| `--flip-log` | a line per flip: `flip N wall_us W virtual_us V draws D clears C transfers T blits B ppu_us P spu_us S plat_us R`, the host's and the virtual microseconds, the RSX's counts since the previous flip, and the host's microseconds since then in PPU slices, SPU runs and the platform's turns (the RSX and the presenter) |
+| `--watch ADDR[,LEN]` | log each write to LEN bytes (4 by default, 1 to 64) from ADDR: the bytes, the writer (a PPU thread, an SPU, the platform), the pc of its instruction or call, before and after; the PPU runs interpreted (recompiled blocks store straight to memory) |
 | `--dkey KEY` | the disc key of an encrypted image: 32 hex digits, or a `.dkey` file |
 | `--keys DIR` | where `<image name>.dkey` is looked for |
 | `--fs-root DIR` | the root of the guest's file systems (`/dev_hdd0`, ...; default `./kit-fs`) |
@@ -96,11 +98,19 @@ within 5 s of the signal ends anyway, and a second signal ends it at once.
 It ends with a summary:
 
 ```
-run: instructions 1164000000, threads 15, flips 300, draws 0, clears 0
+run: instructions 1164000000, threads 15, flips 300, draws 0, clears 0, transfers 0, blits 0, frames the CPU wrote 0
 run: todo calls 0, unknown calls 0
 run: virtual 11.64 s, real 9.39 s; fps emulated 25.76, real 31.94; 123 M instructions/s
 run: blocks 69411, entered 153025937, native 356701, interpreted 365554
 ```
+
+The first line's counts come from the RSX, with or without a presenter:
+*draws* and *clears* the 3D engine's, *transfers* the NV0039 copies, *blits*
+the NV308A uploads and NV3089 scaled blits, and *frames the CPU wrote* the
+flips that show a display buffer whose bytes changed since its previous flip
+with no RSX write into it (a PPU thread's or an SPU's: a frame not drawn by
+the RSX). Two lines follow when they apply: `run: first draw in frame N`
+and `run: first flip showing more than one colour: N`.
 
 *todo calls* counts calls of HLE functions and syscalls that have no body
 yet, and *unknown calls* counts calls of imports or syscalls the HLE does
@@ -202,7 +212,9 @@ line, after the number of flips at which it applies; `#` starts a comment.
 900  press cross       # buttons: cross circle square triangle l1 r1 l2 r2 l3 r3
 905  release cross     #          start select up down left right
 1500 stick L 0 -1      # a stick: L or R, x and y from -1 to 1 (y down positive)
-1600 neutral           # nothing pressed, sticks centred
+1550 touch front .5 .5 # a touch panel (the Vita's): front or rear, x and y from 0 to 1 (top left 0 0)
+1555 untouch front
+1600 neutral           # nothing pressed, sticks centred, nothing touched
 ```
 
 A line applies before the scheduler's next slice once that many flips have
@@ -216,9 +228,9 @@ on stdin, one per line, each answered by one line starting with `ok` or
 | Command | |
 |---|---|
 | `run N` | run N more flips; `ok frame F` |
-| `press B`, `release B`, `stick L\|R X Y`, `neutral` | change pad 0 now |
+| `press B`, `release B`, `stick L\|R X Y`, `touch front\|rear X Y`, `untouch front\|rear`, `neutral` | change pad 0 now |
 | `shot` | the shown frame (headless) to `kit-shot.ppm` in the working directory |
-| `status` | frame, instructions, threads, the current thread's pc, draws, skipped draws, shader modules made, failed translations, untranslated instructions |
+| `status` | frame, instructions, threads, the current thread's pc, draws, skipped draws, shader modules made, failed translations, untranslated instructions; on the PS3 then the RSX's own counts (`rsx draws`, `clears`, `transfers`, `blits`, `cpu frames`), which `--no-gpu` keeps too |
 | `save FILE`, `load FILE` | write the machine's state to FILE, or go on from the one in FILE (below) |
 | `trace N` | print a line per draw of the next N frames: programs, counts, the state that decides where it lands, whether the presenter skipped it (`src/sys/ps3/present.lisp`) |
 | `quit` | end the run (so does the end of input) |
@@ -255,7 +267,8 @@ build/kit --headless --deterministic --control --pad-script bike.pad --load-stat
 What a state holds is declared by the machine (`define-state` in
 `src/sys/ps3/main.lisp`): every global of the HLE (the scheduler, threads,
 kernel objects, the RSX and its registers), the boot thread's PPU and the
-run's counters. ctil lists those globals for the platform
+run's counters, less the HLE's call counters (`:except`: they are for profiles and hang reports). ctil lists those
+globals for the platform
 (`<prefix>_state[]`: C name, address, size), which writes them with the
 platform's share of the machine (pad 0, the guest's open host files and
 their positions) and guest memory (the resident pages that are not all
@@ -268,7 +281,11 @@ options (they apply again after a load).
 A state is for the build that wrote it and the ones whose machine is the
 same: loading checks each global by name and size, refuses a state whose
 globals changed size, and reports (keeping the booted value) a global that
-is only on one side. Changes to the presenter, the shaders or the
+is only on one side. The PS3 also checks its HLE function list: guest memory
+holds the thunks and import stubs of the build that saved it, each trap index
+a position in that build's list, so the state records the list's count and
+hash, and a state from another list, or from before the list was recorded,
+is refused with both lists said (the machine's `machine-state-check`). Changes to the presenter, the shaders or the
 recompiler keep states valid; a changed HLE structure does not. With
 `--deterministic`, a run from a state goes on as the run that wrote it (the
 frame at 3460 from `f3400.st` is the full run's): a pad script's lines up to the state's frame apply at once (the state holds the
@@ -449,3 +466,68 @@ Its tests (in a ps1 build): `ps1_dev`, `ps1_mdecdiff`, and with the disc
 `ps1_game` (3000 frames into the first stage), frame hashes against
 golden files, and `ps1_game_raster` (the same with `--raster 1`, VRAM
 compared every 250 frames) (tests/sys/ps1/tests.cmake).
+
+## The Vita
+
+A build with `-DXSPE_MACHINE=vita` makes the PS Vita's binary
+(src/sys/vita/README.md): the Cortex-A9's A32 and Thumb interpreted, the
+system's software as HLE by NID. It needs a ScarletNX tree, whose Vita
+driver's `.hook` specs give the NID table (`-DXSPE_SCARLETNX_DIR`,
+docs/design.md, "Tables of another project"); `-DXSPE_MODE=lle` leaves the
+HLE out (every system import unknown).
+
+```sh
+cmake -S . -B build-vita -DXSPE_MACHINE=vita -DXSPE_SCARLETNX_DIR=$HOME/ScarletNX
+cmake --build build-vita --target kit -j3
+build-vita/kit [options] GAME
+```
+
+`GAME` is a game's folder as the console keeps it, `ux0:app/<title ID>`
+(`eboot.bin`, `sce_module/`, `sce_sys/`), decrypted (a dump for Vita3K: an
+encrypted SELF does not load). Its update, `ux0:patch/<title ID>`, is found
+beside it (`.../patch/<title ID>` for `.../app/<title ID>`) or given with
+`--update DIR`: its `eboot.bin` and `sce_module/` are the ones loaded, and
+its files are seen over the game's in app0:. Nothing is copied; files are
+read in place as the game asks for them. The shared options mean what they
+do for the other machines (`--headless`, `--no-gpu`, `--frames`, `--insns`,
+`--deterministic`, `--log`, `--peek`, `--fs-root`, ...); its own:
+
+| Option | |
+|---|---|
+| `--update DIR` | the game's update folder |
+| `--frames N` | stop after N vblanks (60 a virtual second) |
+| `--frame-hashes` | say each shown frame's 64-bit hash (headless: its pixels read back), what test vita_gxm checks |
+| `--log N` | 1 the loader's summary, module starts, threads, unknown imports at their first call; 2 every import's binding, the files opened, memory blocks, the threads and HLE call counts at the end; 3 every HLE call and every unknown call |
+
+The guest's clock is its instructions at 444 MHz; an HLE call counts as
+one. Threads run one at a time on a deterministic scheduler, so a run is
+the same every time. ux0: and savedata0: are directories below the
+platform's root (`KIT_FS_ROOT`/`--fs-root`): `vita/ux0/...`, the save data
+in `vita/ux0/user/00/savedata/<title ID>`. Pad 0 is the PS3's table's
+keyboard and gamepad (L1 and R1 are the Vita's L and R). The window's
+mouse touches the front panel with its left button and the rear panel with
+its right button; a pad script touches them with `touch front|rear X Y`.
+The motion sensors report a console at rest, face up.
+
+The GPU (src/isa/gxm) draws through the presenter (src/isel/gxmvk*.lisp):
+SceGxm's scenes and draws become the abstract graphics state; a frame buffer
+the GPU drew is shown from its image. At the end of a run it says its draws
+and why any was skipped, its programs and textures (`gxmvk:` lines). Until
+the USSE translation merges, programs are a stub's flat colours (positions
+taken as clip coordinates, a sampled texture when the program has a sampler).
+
+```sh
+# LittleBigPlanet with its update, 5 million instructions
+build-vita/kit --no-gpu --deterministic --insns 5M /tank/vita/LittleBigPlanet/app/PCSA00017
+```
+
+The summary: instructions, vblanks, frame buffers set and shown, HLE
+functions without a body (*todo*) and unknown imports called, virtual and
+real time. Exit status 0 at a limit or the program's exit, 1 when the game
+did not load, 2 for bad options, 3 for a CPU exception (an instruction the
+interpreter lacks: src/isa/a32 has no VFP, NEON, exclusives or CP15 yet) or
+a deadlock.
+
+Its tests (in a vita build): `vita_load` (fixtures from our own assembly)
+and `vita_game` (label `disc`: `XSPE_TEST_VITA_GAME`, skipped without it),
+tests/sys/vita/tests.cmake.

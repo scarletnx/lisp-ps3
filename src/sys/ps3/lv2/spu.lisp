@@ -1,0 +1,282 @@
+;;;; spu.lisp - the SPUs: a pool of SPU contexts the HLE runs beside the PPU threads.
+;;;; SPDX-License-Identifier: GPL-3.0-or-later
+;;;;
+;;;; The Cell's SPUs run guest SPU programs (src/isa/spu, interpreted) for
+;;;; the HLE libraries that use them (cellSpurs, spurs.lisp). A pool slot
+;;;; is one SPU context, its local store and MFC; the library that takes
+;;;; one (SPU-ALLOC) loads it and starts it, and the scheduler runs every
+;;;; running slot after each PPU slice, for as many instructions as the
+;;;; slice ran (sched.lisp): the SPUs keep pace with the PPU. When no PPU
+;;;; thread is ready the SPUs run alone, a quantum at a time, and the
+;;;; virtual clock moves with them.
+;;;;
+;;;; A stop (or stopd) ends the SPU's run; the slot's owner decides what it
+;;;; means (SPURS-SPU-STOP for a SPURS task). A slot the owner PARKs waits
+;;;; for it (a task waiting for a signal) and does not run. An SPU that
+;;;; halts (an invalid instruction, a halt instruction, an MFC error) is
+;;;; said with its pc and status, and its owner is told.
+;;;;
+;;;; The lock-line reservation: the MFC performs its commands at once, so
+;;;; the reservation of a getllar is lost only when the line changes in
+;;;; memory; the pool checks the reserved lines between runs and raises
+;;;; SPU_EVENT_LR, which SPU code waiting on SPU_RdEventStat for it sees.
+
+(in-package :sys.ps3.lv2)
+
+(defconstant spu-max 8)
+(defconstant spu-quantum 10000)          ; instructions an SPU runs alone per scheduler turn
+
+(defconstant spu-free 0)
+(defconstant spu-running 1)              ; runs on the next turns
+(defconstant spu-parked 2)               ; waits for its owner
+(defconstant spu-dead 3)                 ; halted; kept for the report until freed
+
+(defconstant spu-owner-none 0)
+(defconstant spu-owner-spurs 1)          ; a SPURS task (spurs.lisp)
+(defconstant spu-owner-job 2)            ; a job of a SPURS job chain (spursjob.lisp)
+
+(declaim (type (simple-array isa.spu:spu (8)) *spu*)
+         (type (simple-array (unsigned-byte 8) (8)) *spu-state* *spu-owner*)
+         (type (simple-array (unsigned-byte 32) (8)) *spu-tag*)
+         (type (unsigned-byte 64) *spu-ran*))
+(defparameter *spu* (let ((v (make-array 8))) (dotimes (i 8 v) (setf (aref v i) (isa.spu:make-spu)))))
+(defparameter *spu-state* (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0))
+(defparameter *spu-owner* (make-array 8 :element-type '(unsigned-byte 8) :initial-element 0))
+;; the owner's name for the slot's work (a SPURS task's index in spurs.lisp, a job chain's in spursjob.lisp)
+(defparameter *spu-tag* (make-array 8 :element-type '(unsigned-byte 32) :initial-element 0))
+(defparameter *spu-ran* 0)                ; SPU instructions run since the reset
+
+(defmacro spu-cpu (slot) `(aref *spu* ,slot))
+
+(defun spu-clear (cpu)
+  "an SPU context as after a reset: registers, LS, MFC and channels zero, not running"
+  (declare (type isa.spu:spu cpu))
+  (dotimes (i 128) (setf (aref (isa.spu:spu-gpr cpu) i) 0))
+  (dotimes (i 262144) (setf (aref (isa.spu:spu-ls cpu) i) 0))
+  (setf (isa.spu:spu-pc cpu) 0 (isa.spu:spu-npc cpu) 0 (isa.spu:spu-fpscr cpu) 0 (isa.spu:spu-srr0 cpu) 0
+        (isa.spu:spu-status cpu) 0 (isa.spu:spu-stop-code cpu) 0 (isa.spu:spu-wait-ch cpu) 0
+        (isa.spu:spu-event-stat cpu) 0 (isa.spu:spu-event-mask cpu) 0
+        (isa.spu:spu-sig1 cpu) 0 (isa.spu:spu-sig1-count cpu) 0 (isa.spu:spu-sig2 cpu) 0
+        (isa.spu:spu-sig2-count cpu) 0 (isa.spu:spu-dec cpu) 0
+        (isa.spu:spu-in-mbox-count cpu) 0 (isa.spu:spu-out-mbox-count cpu) 0
+        (isa.spu:spu-out-intr-mbox-count cpu) 0
+        (isa.spu:spu-mfc-tag-mask cpu) 0 (isa.spu:spu-mfc-tag-update cpu) 0 (isa.spu:spu-mfc-tag-req cpu) 0
+        (isa.spu:spu-mfc-tag-busy cpu) 0 (isa.spu:spu-mfc-stall-stat cpu) 0
+        (isa.spu:spu-mfc-atomic-stat cpu) 0 (isa.spu:spu-mfc-atomic-count cpu) 0
+        (isa.spu:spu-mfc-error cpu) 0 (isa.spu:spu-mfc-qcount cpu) 0 (isa.spu:spu-llr-valid cpu) 0)
+  nil)
+
+;; the SPU printf server's callbacks (_sys_spu_printf_initialize): attach
+;; group, detach group, attach thread, detach thread
+(declaim (type (simple-array (unsigned-byte 32) (4)) *spu-printf-cb*))
+(defparameter *spu-printf-cb* (make-array 4 :element-type '(unsigned-byte 32) :initial-element 0))
+
+;; sys_spu_initialize's raw SPU count (no raw SPU is ever made here)
+(declaim (type (unsigned-byte 32) *spu-max-raw*))
+(defparameter *spu-max-raw* 0)
+
+(defun spu-reset ()
+  (setq *spu-ran* 0 *spu-max-raw* 0)
+  (dotimes (i 4) (setf (aref *spu-printf-cb* i) 0))
+  (dotimes (i spu-max)
+    (setf (aref *spu-state* i) spu-free (aref *spu-owner* i) spu-owner-none (aref *spu-tag* i) 0)))
+
+(defun spu-alloc (owner tag)
+  "a free slot, cleared, for OWNER's work TAG -> the slot, or SPU-MAX when every SPU is taken"
+  (declare (type (unsigned-byte 8) owner) (type (unsigned-byte 32) tag))
+  (dotimes (i spu-max spu-max)
+    (when (= (aref *spu-state* i) spu-free)
+      (spu-clear (spu-cpu i))
+      (spu-ls-changed i 0 #x40000)
+      (setf (aref *spu-state* i) spu-parked (aref *spu-owner* i) owner (aref *spu-tag* i) tag)
+      (return i))))
+
+(defun spu-release (slot)
+  (declare (type (unsigned-byte 32) slot))
+  (setf (aref *spu-state* slot) spu-free (aref *spu-owner* slot) spu-owner-none (aref *spu-tag* slot) 0))
+
+(defun spu-go (slot pc)
+  "start or resume SLOT at LS address PC"
+  (declare (type (unsigned-byte 32) slot pc))
+  (isa.spu:spu-start (spu-cpu slot) pc)
+  (setf (aref *spu-state* slot) spu-running))
+
+(defun spu-park (slot)
+  (declare (type (unsigned-byte 32) slot))
+  (setf (aref *spu-state* slot) spu-parked))
+
+;; Every write of the HLE into the local store of a slot (a job's code and
+;; its parameters, the codec's output, a cleared slot) goes through the
+;; functions below, which end with this, once per write, with its range.
+;; Nothing here: a recompiler that keeps blocks of LS code redefines it to
+;; see the writes that change them (src/rec, lcode.lisp). The SPU's own
+;; writes reach it through the local store's write hook (defmem spu).
+(defun spu-ls-changed (slot addr nbytes)
+  (declare (type (unsigned-byte 32) slot addr nbytes) (ignore slot addr nbytes))
+  nil)
+
+(defun spu-ls-u32 (slot addr)
+  (declare (type (unsigned-byte 32) slot addr))
+  (isa.spu:spu-ls-load (spu-cpu slot) addr 4))
+
+(defun spu-ls-put16 (slot addr v)
+  (declare (type (unsigned-byte 32) slot addr v))
+  (isa.spu:spu-ls-store (spu-cpu slot) addr 2 (ldb (byte 16 0) v))
+  (spu-ls-changed slot addr 2))
+
+(defun spu-ls-put32 (slot addr v)
+  (declare (type (unsigned-byte 32) slot addr v))
+  (isa.spu:spu-ls-store (spu-cpu slot) addr 4 v)
+  (spu-ls-changed slot addr 4))
+
+(defun spu-ls-put64 (slot addr v)
+  (declare (type (unsigned-byte 32) slot addr) (type (unsigned-byte 64) v))
+  (isa.spu:spu-ls-store (spu-cpu slot) addr 8 v)
+  (spu-ls-changed slot addr 8))
+
+(defun spu-ls-from-mem (slot lsa ea n)
+  "copy N bytes of guest memory at EA to the LS of SLOT at LSA"
+  (declare (type (unsigned-byte 32) slot lsa ea n))
+  (let ((ls (isa.spu:spu-ls (spu-cpu slot))))
+    (dotimes (i n) (setf (aref ls (logand (+ lsa i) #x3FFFF)) (mem-read 8 (+ ea i)))))
+  (spu-ls-changed slot lsa n))
+
+(defun spu-reg-word (slot r)
+  "the preferred word of register R of SLOT"
+  (declare (type (unsigned-byte 32) slot r))
+  (ldb (byte 32 96) (aref (isa.spu:spu-gpr (spu-cpu slot)) r)))
+
+(defun spu-set-reg-word (slot r v)
+  "register R of SLOT holds V in its preferred word, zero elsewhere"
+  (declare (type (unsigned-byte 32) slot r v))
+  (setf (aref (isa.spu:spu-gpr (spu-cpu slot)) r) (ash v 96)))
+
+(defun spu-set-reg (slot r v)
+  (declare (type (unsigned-byte 32) slot r) (type (unsigned-byte 128) v))
+  (setf (aref (isa.spu:spu-gpr (spu-cpu slot)) r) v))
+
+(defun spu-line-lost (cpu)
+  "the reserved line changed in memory: the reservation is lost (SPU_EVENT_LR)"
+  (declare (type isa.spu:spu cpu))
+  (when (= (isa.spu:spu-llr-valid cpu) 1)
+    (let ((ea (isa.spu:spu-llr-ea cpu)) (same 1))
+      (declare (type (unsigned-byte 1) same))
+      (dotimes (i 128)
+        (when (/= (aref (isa.spu:spu-llr-data cpu) i) (mem-read 8 (+ ea i))) (setq same 0)))
+      (when (= same 0)
+        (setf (isa.spu:spu-llr-valid cpu) 0
+              (isa.spu:spu-event-stat cpu) (logior (isa.spu:spu-event-stat cpu) isa.spu:+spu-event-lr+))))))
+
+(defun spu-report-halt (slot)
+  (declare (type (unsigned-byte 32) slot))
+  (let ((cpu (spu-cpu slot)))
+    (lib:say 1 "spu " (udec slot) ": halted at pc " (hex (isa.spu:spu-pc cpu) 5) ", status "
+             (hex (isa.spu:spu-status cpu) 4) ", MFC error " (hex (isa.spu:spu-mfc-error cpu) 4))))
+
+;; SLOT's SPU for at most BUDGET instructions -> how many ran: the
+;; interpreter here; a recompiler of SPU code redefines it (src/rec)
+(defun spu-exec-slice (slot cpu budget)
+  (declare (type (unsigned-byte 32) slot) (type isa.spu:spu cpu) (type (unsigned-byte 64) budget)
+           (ignore slot))
+  (isa.spu:spu-run cpu budget))
+
+(defun spu-run-slot (slot budget)
+  "run SLOT for at most BUDGET instructions -> how many ran"
+  (declare (type (unsigned-byte 32) slot) (type (unsigned-byte 64) budget))
+  (let ((cpu (spu-cpu slot)))
+    (spu-line-lost cpu)
+    (spu-owner-events slot)
+    (let ((n (if (= *watch-len* 0) (spu-exec-slice slot cpu budget) (spu-run-watched slot budget)))
+          (status (isa.spu:spu-status cpu)))
+      (spu-owner-events slot)
+      (setq *spu-ran* (wrap 64 (+ *spu-ran* n)))
+      (cond ((logtest status isa.spu:+spu-halted+)
+             (setf (aref *spu-state* slot) spu-dead)
+             (spu-report-halt slot)
+             (spu-owner-stop slot 1))
+            ((and (logtest status isa.spu:+spu-stopped+) (= (isa.spu:spu-stop-code cpu) codec-trap-mp3))
+             ;; the entry of our flash codec (codec.lisp): decode, then on to its bi r0
+             (codec-call slot (isa.spu:spu-stop-code cpu))
+             (spu-go slot (isa.spu:spu-pc cpu)))
+            ((logtest status isa.spu:+spu-stopped+)
+             (setf (aref *spu-state* slot) spu-parked)
+             (spu-owner-stop slot 0)))
+      n)))
+
+(defun spu-run-watched (slot budget)
+  "run SLOT an instruction at a time for at most BUDGET, checking the watch
+   (watch.lisp) after each -> how many ran"
+  (declare (type (unsigned-byte 32) slot) (type (unsigned-byte 64) budget))
+  (let ((cpu (spu-cpu slot)) (n 0) (more 1))
+    (declare (type (unsigned-byte 64) n) (type (unsigned-byte 1) more))
+    (loop while (and (= more 1) (< n budget)) do
+      (let* ((pc (isa.spu:spu-pc cpu)) (k (isa.spu:spu-run cpu 1)))
+        (setq n (+ n k))
+        (watch-check watch-spu slot pc)
+        (when (or (= k 0) (not (logtest (isa.spu:spu-status cpu) isa.spu:+spu-running+))) (setq more 0))))
+    n))
+
+(defun spu-owner-stop (slot halted)
+  "tell SLOT's owner that its SPU stopped (HALTED 0) or halted (1)"
+  (declare (type (unsigned-byte 32) slot) (type (unsigned-byte 1) halted))
+  (cond ((= (aref *spu-owner* slot) spu-owner-spurs) (spurs-spu-stop slot halted))
+        ((= (aref *spu-owner* slot) spu-owner-job) (jc-spu-stop slot halted))
+        (t nil)))
+
+(defun spu-owner-events (slot)
+  "what SLOT's SPU wrote for its owner to see (the SPU events of a SPURS task or job)"
+  (declare (type (unsigned-byte 32) slot))
+  (when (and (or (= (aref *spu-owner* slot) spu-owner-spurs) (= (aref *spu-owner* slot) spu-owner-job))
+             (/= (aref *spu-state* slot) spu-free))
+    (spurs-spu-events slot)))
+
+(defun spu-busy-p ()
+  "T when an SPU runs (not blocked on a channel)"
+  (dotimes (i spu-max nil)
+    (when (and (= (aref *spu-state* i) spu-running)
+               (not (logtest (isa.spu:spu-status (spu-cpu i)) isa.spu:+spu-waiting+)))
+      (return t))))
+
+(defun spu-tick (budget)
+  "run every running SPU for at most BUDGET instructions -> the most any ran"
+  (declare (type (unsigned-byte 64) budget))
+  (spurs-dispatch)
+  (let ((most 0))
+    (declare (type (unsigned-byte 64) most))
+    (dotimes (i spu-max)
+      (when (= (aref *spu-state* i) spu-running)
+        (setq most (max most (spu-run-slot i budget)))
+        ;; what the SPU's owner (the HLE's SPU kernel) wrote for it
+        (unless (= *watch-len* 0) (watch-check watch-platform 0 0))))
+    most))
+
+(defun spu-report ()
+  "a line per SPU in use: its state, owner tag, pc and status"
+  (dotimes (i spu-max)
+    (unless (= (aref *spu-state* i) spu-free)
+      (let ((cpu (spu-cpu i)))
+        (lib:say 0 "  spu " (udec i) " state " (udec (aref *spu-state* i)) " tag " (udec (aref *spu-tag* i))
+                 " pc " (hex (isa.spu:spu-pc cpu) 5) " status " (hex (isa.spu:spu-status cpu) 4)
+                 " channel " (udec (isa.spu:spu-wait-ch cpu)) " instructions " (udec (isa.spu:spu-insn-count cpu))
+                 " reserved line " (hex (isa.spu:spu-llr-ea cpu) 8) " (" (udec (isa.spu:spu-llr-valid cpu)) ")")))))
+
+;;; ---- LV2 ------------------------------------------------------------------------------------------
+
+;; The SPUs a process may use, and how many of them raw (RPCS3's sys_spu.cpp
+;; [RPCS3], facts only): at most 5 raw. The HLE makes no raw SPU and no SPU
+;; thread group, so no limit is ever in use and the call takes the new one.
+(deflv2 169 "sys_spu_initialize" ((max-usable u32) (max-raw u32))
+  (cond ((> max-raw 5) cell_einval)
+        (t (setq *spu-max-raw* max-raw) cell_ok)))
+
+;; sysPrxForUser keeps the SPU printf server's four callbacks (RPCS3's
+;; sys_spu_.cpp [RPCS3], facts only); they are called when an SPU thread
+;; group or thread is attached, which the HLE never does.
+(defhle "sysPrxForUser" "_sys_spu_printf_initialize" ((agcb u32) (dgcb u32) (atcb u32) (dtcb u32))
+  (setf (aref *spu-printf-cb* 0) agcb (aref *spu-printf-cb* 1) dgcb
+        (aref *spu-printf-cb* 2) atcb (aref *spu-printf-cb* 3) dtcb)
+  cell_ok)
+
+(defhle "sysPrxForUser" "_sys_spu_printf_finalize" ()
+  (dotimes (i 4) (setf (aref *spu-printf-cb* i) 0))
+  cell_ok)

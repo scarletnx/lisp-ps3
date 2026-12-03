@@ -53,6 +53,8 @@ uint64_t CTIL_N(host_a64_counter)(void)
 	return (uint64_t)ts.tv_sec * 19200000u + (uint64_t)ts.tv_nsec * 192u / 10000u;
 }
 
+uint64_t CTIL_N(host_a32_counter)(void) { return CTIL_N(host_a64_counter)(); }
+
 /* ---- host files (src/lib/hosts.lisp) ---- */
 
 #define HOST_FILE_MAX 16
@@ -315,6 +317,7 @@ static char pad_line[512];
 static int pad_pending;                 /* pad_line holds the next script line */
 static uint64_t pad_line_frame;
 static uint64_t pad_frame;              /* the frame the last command applied at */
+static uint64_t pad_touch[2];           /* the touch panels: host_pointer's value, 0 when not touched */
 
 static uint32_t pad_axis(const char *v)
 {
@@ -323,8 +326,17 @@ static uint32_t pad_axis(const char *v)
 	return (uint32_t)(b < 0 ? 0 : b > 255 ? 255 : b);
 }
 
+/* a place 0..1 across the window as host_pointer's 0..65535 */
+static uint64_t pad_place(const char *v)
+{
+	double x = atof(v);
+	long b = (long)(x * 65535.0 + 0.5);
+	return (uint64_t)(b < 0 ? 0 : b > 65535 ? 65535 : b);
+}
+
 /* one pad command: press NAME, release NAME, stick L|R X Y (-1..1, y down
-   positive), neutral -> 0, or -1 when it is not a pad command */
+   positive), touch front|rear X Y (0..1 from the top left), untouch
+   front|rear, neutral -> 0, or -1 when it is not a pad command */
 static int pad_command(const char *line)
 {
 	char verb[32], a[32], b[32], c[32];
@@ -349,9 +361,18 @@ static int pad_command(const char *line)
 			pad_axes = (pad_axes & 0x0000FFFFu) | x << 24 | y << 16;
 		return 0;
 	}
+	if (n == 4 && !strcmp(verb, "touch") && (!strcmp(a, "front") || !strcmp(a, "rear"))) {
+		pad_touch[a[0] == 'r'] = (uint64_t)1 << 32 | pad_place(b) << 16 | pad_place(c);
+		return 0;
+	}
+	if (n == 2 && !strcmp(verb, "untouch") && (!strcmp(a, "front") || !strcmp(a, "rear"))) {
+		pad_touch[a[0] == 'r'] = 0;
+		return 0;
+	}
 	if (n >= 1 && !strcmp(verb, "neutral")) {
 		pad_digital = 0;
 		pad_axes = 0x80808080u;
+		pad_touch[0] = pad_touch[1] = 0;
 		return 0;
 	}
 	return -1;
@@ -491,6 +512,25 @@ uint32_t CTIL_N(host_pad_axes)(uint32_t port)
 	uint32_t d, a;
 	pad_read(port, &d, &a);
 	return a;
+}
+
+/* a touch panel: the pad script's or the control mode's touch commands when
+ * one drives the pad, else the window's mouse (SDL 3), else none */
+uint64_t CTIL_N(host_pointer)(uint32_t panel)
+{
+	if (panel > 1)
+		return 0;
+	if (pad_scripted)
+		return pad_touch[panel];
+#ifdef CTIL_HAVE_SDL3
+	{
+		const char *mode = getenv(CTIL_ENV("INPUT"));
+		uint32_t x, y;
+		if (!(mode && !strcmp(mode, "none")) && CTIL_N(sdl3_pointer)(panel, &x, &y) == 0)
+			return (uint64_t)1 << 32 | (uint64_t)x << 16 | y;
+	}
+#endif
+	return 0;
 }
 
 /* -- the guest file system -- */
@@ -720,17 +760,17 @@ static int fs_name_cmp(const void *a, const void *b)
 }
 
 /* entry INDEX of the directory, sorted by name, without . and .. */
-int32_t CTIL_N(host_fs_dirent)(uint32_t path, uint32_t len, uint32_t index, uint32_t name, uint32_t max)
+/* entry INDEX of the host directory P, by name in byte order: its name (at
+   most MAX bytes) at guest NAME -> its length, | 0x10000 for a directory */
+static int32_t dir_entry(const char *p, uint32_t index, uint32_t name, uint32_t max)
 {
-	char p[4096], q[4096];
+	char q[4096];
 	char **names = NULL;
 	size_t n = 0, cap = 0, i;
 	struct dirent *e;
 	struct stat st;
 	int32_t r = FS_ENOENT;
 	DIR *d;
-	if (!fs_path(path, len, p, sizeof p))
-		return FS_EINVAL;
 	if (stat(p, &st) != 0)
 		return fs_error(errno);
 	if (!S_ISDIR(st.st_mode))
@@ -767,6 +807,23 @@ int32_t CTIL_N(host_fs_dirent)(uint32_t path, uint32_t len, uint32_t index, uint
 		free(names[i]);
 	free(names);
 	return r;
+}
+
+int32_t CTIL_N(host_fs_dirent)(uint32_t path, uint32_t len, uint32_t index, uint32_t name, uint32_t max)
+{
+	char p[4096];
+	if (!fs_path(path, len, p, sizeof p))
+		return FS_EINVAL;
+	return dir_entry(p, index, name, max);
+}
+
+/* the same, of a host directory named by its own path (a game's folder) */
+int32_t CTIL_N(host_file_dirent)(uint32_t path, uint32_t len, uint32_t index, uint32_t name, uint32_t max)
+{
+	char p[4096];
+	if (!guest_string(path, len, p, sizeof p))
+		return FS_EINVAL;
+	return dir_entry(p, index, name, max);
 }
 
 int64_t CTIL_N(host_fs_mtime)(uint32_t path, uint32_t len)
@@ -1307,6 +1364,11 @@ int main(int argc, char **argv)
 /* ---- the wide space (src/core/mem.lisp) ---- */
 
 uint8_t *CTIL_N(wmem);
+
+/* FreeBSD has no MAP_NORESERVE (it removed the flag; its anonymous mappings take memory when touched anyway) */
+#ifndef MAP_NORESERVE
+#define MAP_NORESERVE 0
+#endif
 
 void CTIL_N(host_wmem_reserve)(uint8_t bits)
 {

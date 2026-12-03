@@ -17,14 +17,14 @@
     #:*ref-host-files* #:*ref-host-handles* #:*ref-host-args* #:ref-octets #:ref-host-file-put
     #:ref-host-file-slurp #:ref-host-string #:ref-host-file
     #:media-mp3 #:media-atrac3 #:media-atrac3plus #:host-media-unbuilt #:host-media-unknown #:host-media-full
-    #:host-media-invalid #:host-media-open #:host-media-close #:host-media-put #:host-media-decode
-    #:host-media-channels #:host-media-sample #:media-jpeg #:media-pixel-argb #:media-pixel-rgba
+    #:host-media-invalid #:host-media-open #:host-media-open-config #:host-media-close #:host-media-put #:host-media-decode
+    #:host-media-channels #:host-media-sample #:media-jpeg #:media-atrac9 #:media-aac #:media-h264 #:media-pixel-argb #:media-pixel-rgba
     #:host-media-input #:host-media-width #:host-media-height #:host-media-image
     #:media-pixel-rgb #:media-pixel-grey #:host-media-components #:host-media-color #:media-color-other
     #:media-color-grey #:media-color-ycbcr #:media-color-rgb
     #:host-file-open #:host-file-size #:host-file-read #:host-file-close #:host-write-bytes #:host-arg
     ;; pads and the audio sink (hosts.lisp)
-    #:host-pad-state #:host-pad-axes #:host-audio-block #:host-audio-period
+    #:host-pad-state #:host-pad-axes #:host-pointer #:host-file-dirent #:host-audio-block #:host-audio-period
     #:*ref-audio-blocks* #:*ref-audio-periods* #:*ref-audio-sum*
     ;; AES (aes.lisp)
     #:*aes-iv* #:aes-set-key #:aes-set-key-table #:aes-set-iv #:aes-set-iv-table #:aes-set-iv-zero
@@ -42,6 +42,7 @@
     #:*elf-low* #:*elf-high* #:elf-check #:elf-phdr #:elf-load-segments
     ;; ISO 9660 (iso.lisp)
     #:iso-sector #:*iso-raw-size* #:*iso-raw-skip* #:*iso-handle* #:*iso-sectors* #:*iso-buf* #:*iso-root-lba* #:*iso-root-size*
+    #:*iso-joliet-wanted* #:*iso-joliet*
     #:*iso-file-lba* #:*iso-file-size* #:*iso-file-dir* #:*iso-rec-size*
     #:iso-read-raw #:iso-read #:iso-next-record #:iso-extents-size #:iso-find-in-dir #:iso-lookup
     #:iso-lookup-literal #:iso-attach #:iso-read-volume #:iso-volume-name-length))

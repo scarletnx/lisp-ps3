@@ -1,0 +1,9 @@
+ok after a boot, the list recorded is this build's
+ok the hash is the list's
+ok a state from this list loads
+ok one function more changes the hash
+ok a state from a list with one function more is another list
+ok a state with no list has none
+ok a failed load gives its result back
+ok and the list recorded is the running machine's again
+[exit 0]

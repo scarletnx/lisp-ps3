@@ -1,0 +1,32 @@
+sdiv r0, r1, r2: undefined                   0000000000000001
+  r0 kept                                    0000000000000055
+udiv r0, r1, r2 (T32): undefined             0000000000000001
+sevl: a NOP                                  0000000000000000
+lda r0, [r1]: undefined                      0000000000000001
+ldaex r0, [r1]: undefined                    0000000000000001
+ldrex; strex r2, r3, [r1]: r2 = 0            0000000000000000
+  the word                                   0000000000000009
+mrc p15, 0, r0, c14, c0, 0: undefined        0000000000000001
+mrrc p15, 1, r0, r1, c14: undefined          0000000000000001
+mrc p15, 0, r0, c13, c0, 3: TPIDRURO         0000000081000000
+vadd.f32 s0, s1, s2: 3.75                    0000000040700000
+vfma.f32 s0, s1, s2: undefined               0000000000000001
+vcvtb.f32.f16 s0, s1: 1.0                    000000003F800000
+vcvtb.f64.f16 d0, s1: undefined              0000000000000001
+vseleq.f32 s0, s1, s2: undefined             0000000000000001
+vrintm.f32 s0, s1: undefined                 0000000000000001
+vmaxnm.f32 s0, s1, s2: undefined             0000000000000001
+vmsr fpscr, r0: the a9's bits                00000000FFF7009F
+vadd.f32 s0, s1, s2 with Len 7: undefined    0000000000000001
+vadd.f32 s0, s1, s2 with Len 0               0000000000000000
+vrecps.f32 d0, d1, d2: the product rounded   3F7FE0003F7FE000
+vfma.f32 d0, d1, d2: undefined               0000000000000001
+vmaxnm.f32 d0, d1, d2: undefined             0000000000000001
+crc32b r0, r1, r2: undefined                 0000000000000001
+aese.8 q0, q1: undefined                     0000000000000001
+vmull.p64 q0, d2, d3: undefined              0000000000000001
+477 A32 encodings, 432 with semantics
+462 T32 encodings, 417 with semantics
+81 T16 encodings, 81 with semantics
+PASS
+[exit 0]

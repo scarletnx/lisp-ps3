@@ -93,6 +93,21 @@
 (check "vblank handler" (list (gcm-next-handler) (gcm "cellGcmGetVBlankCount")) (list #x56780 1))
 (check "nothing more" (gcm-next-handler) 0)
 
+;;; the user interrupt: a user command owes the user handler a call with its cause
+(emit (rsx-assemble 0 '((GCM_SET_USER_COMMAND #x10001) (GCM_SET_USER_COMMAND 7))))
+(mem-write 32 *gcm-control* (- (ctx-field 2) *io*))
+(gcm-service)
+(check "user command, no handler" (list (rsx-user-count *gcm-rsx*) (gcm-next-handler) (rsx-user-count *gcm-rsx*))
+       (list 2 0 0))
+(gcm "cellGcmSetUserHandler" #x9ABC0)
+(emit (rsx-assemble 0 '((GCM_SET_USER_COMMAND #x10001) (GCM_SET_USER_COMMAND 7))))
+(mem-write 32 *gcm-control* (- (ctx-field 2) *io*))
+(gcm-service)
+(check "user handler, first cause" (list (gcm-next-handler) (hexs *gcm-handler-arg*)) (list #x9ABC0 "00010001"))
+(check "user handler, second cause" (list (gcm-next-handler) *gcm-handler-arg*) (list #x9ABC0 7))
+(check "no more user calls" (gcm-next-handler) 0)
+
+
 ;;; wait for the flip, with the old flip command (no flush) and a label wait
 (gcm "_cellGcmSetFlipCommandWithWaitLabel" (ctx) 1 5 9)
 (gcm "cellGcmSetWaitFlip" (ctx))
@@ -126,7 +141,20 @@
                                           (mem-read 32 (+ t1 12))))
          (list "00100001" "004F0000" "00001400" "4007E000")))
 (check "tile bad" (gcm "cellGcmSetTile" 1 0 #x100 #x400000 #x1400 0 0 0) cell_gcm_error_invalid_alignment)
+(check "tile info, unbound" (gcm "cellGcmSetTileInfo" 2 1 #x200000 #x10000 #x200 0 3 1) cell_ok)
+(let ((t2 (+ (gcm "cellGcmGetTileInfo") 32)))
+  (check "tile info 2" (mapcar #'hexs (list (mem-read 32 t2) (mem-read 32 (+ t2 4)) (mem-read 32 (+ t2 8))
+                                          (mem-read 32 (+ t2 12))))
+         (list "80200012" "80200000" "00000200" "40006003")))
+(check "tile info bad enum" (gcm "cellGcmSetTileInfo" 2 2 #x200000 #x10000 #x200 0 3 1) cell_gcm_error_invalid_enum)
 (check "tiled pitches" (list (gcm "cellGcmGetTiledPitchSize" 0) (gcm "cellGcmGetTiledPitchSize" 5120)
                              (gcm "cellGcmGetTiledPitchSize" 1281) (gcm "cellGcmGetTiledPitchSize" #x10001))
        (list 0 #x1400 #x600 0))
+;;; a flip without the FIFO
+(check "flip immediate" (list (gcm "cellGcmSetFlipImmediate" 1) (rsx-flips *gcm-rsx*) (rsx-flip-buffer *gcm-rsx*)
+                              (gcm-next-handler))
+       (list cell_ok 4 1 #x12340))
+(check "flip immediate, bad id" (list (gcm "cellGcmSetFlipImmediate" 8) (rsx-flips *gcm-rsx*))
+       (list cell_gcm_error_failure 4))
+
 (format t "gcm: ~D commands, ~D flips~%" (rsx-commands *gcm-rsx*) (rsx-flips *gcm-rsx*))

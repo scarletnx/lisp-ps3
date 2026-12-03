@@ -12,12 +12,16 @@ list(APPEND XSPE_LISP
     ${CMAKE_CURRENT_LIST_DIR}/sync.lisp
     ${CMAKE_CURRENT_LIST_DIR}/event.lisp
     ${CMAKE_CURRENT_LIST_DIR}/timer.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/mmapper.lisp
     ${CMAKE_CURRENT_LIST_DIR}/prx4user.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/timeline.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/watch.lisp
     ${CMAKE_CURRENT_LIST_DIR}/sched.lisp
     ${CMAKE_CURRENT_LIST_DIR}/sysutil.lisp
     ${CMAKE_CURRENT_LIST_DIR}/msgdlg.lisp
     ${CMAKE_CURRENT_LIST_DIR}/vidout.lisp
     ${CMAKE_CURRENT_LIST_DIR}/pad.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/kbmouse.lisp
     ${CMAKE_CURRENT_LIST_DIR}/gcmsys.lisp
     ${CMAKE_CURRENT_LIST_DIR}/fs.lisp
     ${CMAKE_CURRENT_LIST_DIR}/fsdir.lisp
@@ -29,6 +33,13 @@ list(APPEND XSPE_LISP
     ${CMAKE_CURRENT_LIST_DIR}/trophy.lisp
     ${CMAKE_CURRENT_LIST_DIR}/pngdec.lisp
     ${CMAKE_CURRENT_LIST_DIR}/jpgdec.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/rtc.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/net.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/np.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/spu.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/codec.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/spurs.lisp
+    ${CMAKE_CURRENT_LIST_DIR}/spursjob.lisp
     ${CMAKE_CURRENT_LIST_DIR}/proc.lisp
     ${CMAKE_CURRENT_LIST_DIR}/plat.lisp
     ${CMAKE_CURRENT_LIST_DIR}/dispatch.lisp)

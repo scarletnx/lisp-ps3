@@ -30,8 +30,14 @@
 
 ;;; ---- options ---------------------------------------------------------------------------------
 
-(declaim (type u64 *opt-interp* *opt-quantum* *opt-profile*))
+(declaim (type u64 *opt-interp* *opt-quantum* *opt-profile*) (type u32 *opt-watch*))
 (defparameter *opt-interp* 0)
+(defparameter *opt-watch* arg-none)    ; the argument ADDR[,LEN] of --watch
+(declaim (type u64 *opt-flip-log*))
+(defparameter *opt-flip-log* 0)
+
+;; the flip log's clock (src/sys/ps3/lv2/timeline.lisp)
+(defun sched-usec () (host-real-usec))
 (defparameter *opt-profile* 0)
 (defparameter *opt-quantum* 0)         ; 0: the scheduler's default
 
@@ -43,7 +49,9 @@
   (:setting "--keys" "KEYS_DIR" "DIR" "where <image name>.dkey is looked for")
   (:setting "--app-home" "APP_HOME" "DIR" "the guest's /app_home (default FS-ROOT/app_home)")
   (:setting "--tty" "TTY_OUT" "FILE" "append the guest's TTY to FILE instead of stdout")
-  (:flag "--profile" *opt-profile* "at the end: HLE calls and where threads spend their slices"))
+  (:flag "--profile" *opt-profile* "at the end: HLE calls and where threads spend their slices")
+  (:flag "--flip-log" *opt-flip-log* "a line per flip: wall and virtual time, the RSX's counts, PPU, SPU and platform time")
+  (:path "--watch" *opt-watch* "ADDR[,LEN]" "log each write to LEN bytes (4; 1 to 64) from ADDR, its writer and pc; the PPU runs interpreted"))
 
 ;;; ---- the run --------------------------------------------------------------------------------
 ;;;
@@ -64,14 +72,92 @@
 (defparameter *run-todo* 0)            ; calls of HLE functions and syscalls without a body
 (defparameter *run-unknown* 0)         ; calls of unknown imports and syscalls
 
-(define-state :packages (:sys.ps3.lv2) :variables (*cpu* *run-total* *run-todo* *run-unknown*))
+;; the call counters are for profiles and hang reports, not the machine's: a state keeps none, so it does not
+;; depend on how many HLE functions the build has (the list itself is checked: hle-state-after-load)
+(define-state :packages (:sys.ps3.lv2) :variables (*cpu* *run-total* *run-todo* *run-unknown*)
+  :except (sys.ps3.lv2::*hle-calls* sys.ps3.lv2::*lv2-calls* sys.ps3.lv2::*hle-table-kept*))
+
+;;; ---- --watch ADDR[,LEN] (src/sys/ps3/lv2/watch.lisp) -------------------------------------------
+
+(declaim (type u32 *watch-arg-ea* *watch-arg-len* *watch-k*))
+(defparameter *watch-arg-ea* 0)
+(defparameter *watch-arg-len* 0)        ; 0: no watch
+(defparameter *watch-k* 0)              ; the byte of the argument being read
+
+(defun watch-digit (c base)
+  "the value of character code C as a digit of BASE, or 255"
+  (declare (type s32 c) (type u8 base))
+  (let ((d (cond ((and (>= c 48) (<= c 57)) (- c 48))
+                 ((and (>= c 97) (<= c 102)) (- c 87))
+                 ((and (>= c 65) (<= c 70)) (- c 55))
+                 (t 255))))
+    (if (< d base) d 255)))
+
+(defun watch-field (i)
+  "the number of argument I from byte *WATCH-K* up to a comma or the end
+   (decimal, or hex after 0x or #x), *WATCH-K* past it -> ARG-BAD-NUMBER when
+   there is none or it does not fit 32 bits"
+  (declare (type u32 i))
+  (let ((base 10) (v 0) (digits 0))
+    (declare (type u8 base) (type u64 v) (type u32 digits))
+    (when (and (or (= (host-arg-byte i *watch-k*) 35) (= (host-arg-byte i *watch-k*) 48))
+               (= (host-arg-byte i (+ *watch-k* 1)) 120))
+      (setq *watch-k* (+ *watch-k* 2) base 16))
+    (loop
+      (let ((d (watch-digit (host-arg-byte i *watch-k*) base)))
+        (when (or (= d 255) (> v #xFFFFFFFF)) (return))
+        (setq v (+ (* v base) d) *watch-k* (+ *watch-k* 1) digits (+ digits 1))))
+    (let ((c (host-arg-byte i *watch-k*)))
+      (if (or (= digits 0) (> v #xFFFFFFFF) (not (or (= c -1) (= c 44)))) arg-bad-number v))))
+
+(defun watch-refuse ()
+  "the start of the line refusing --watch's argument"
+  (host-write-string "run: --watch ")
+  (say-arg *opt-watch*)
+  (host-write-string ": "))
+
+(defun watch-option ()
+  "read --watch's ADDR[,LEN] -> 0, or 1 after saying what is wrong"
+  (if (= *opt-watch* arg-none)
+      0
+      (progn
+        (setq *watch-k* 0)
+        (let ((ea (watch-field *opt-watch*)) (len 4))
+          (declare (type u64 ea len))
+          (when (= ea arg-bad-number)
+            (watch-refuse)
+            (host-write-string "ADDR is not a number (decimal, or hex after 0x or #x)")
+            (host-newline)
+            (return-from watch-option 1))
+          (when (= (host-arg-byte *opt-watch* *watch-k*) 44)
+            (setq *watch-k* (+ *watch-k* 1) len (watch-field *opt-watch*))
+            (when (or (= len arg-bad-number) (/= (host-arg-byte *opt-watch* *watch-k*) -1))
+              (watch-refuse)
+              (host-write-string "LEN is not a number (decimal, or hex after 0x or #x)")
+              (host-newline)
+              (return-from watch-option 1)))
+          (when (or (= len 0) (> len 64))
+            (watch-refuse)
+            (host-write-string "LEN ")
+            (host-write-udec len)
+            (host-write-string " is not from 1 to 64")
+            (host-newline)
+            (return-from watch-option 1))
+          (when (> (+ ea len) #x100000000)
+            (watch-refuse)
+            (host-write-string "the range ends past the 4 GiB of guest addresses")
+            (host-newline)
+            (return-from watch-option 1))
+          (setq *watch-arg-ea* ea *watch-arg-len* len)
+          0))))
 
 (defun apply-options ()
   "the options that set the HLE's globals (again after a state is loaded)"
   (setq *fmt-verbose* (min *opt-log* 2)
         *sched-log* (if (>= *opt-log* 3) 1 0)
         *sched-profile* (if (= *opt-profile* 1) 1 0)
-        rec:*rec-enabled* (if (= *opt-interp* 1) 0 1))
+        ;; a watch sees the PPU's stores only interpreted: recompiled blocks store straight to memory
+        rec:*rec-enabled* (if (or (= *opt-interp* 1) (/= *watch-arg-len* 0)) 0 1))
   (unless (= *opt-quantum* 0)
     (setq *sched-quantum* *opt-quantum*)))
 
@@ -103,14 +189,34 @@
 (defun machine-insns () *run-total*)
 (defun machine-peek (address) (declare (type u32 address)) (mem-read 32 address))
 
+(defun watch-begin ()
+  "start the watch of --watch, after a boot or a state's load"
+  (unless (= *watch-arg-len* 0)
+    (watch-start *watch-arg-ea* *watch-arg-len*)
+    (say 1 "run: watching " (udec *watch-arg-len*) " bytes from " (hex *watch-arg-ea* 8)
+         "; the PPU runs interpreted")))
+
 (defun machine-boot ()
-  (apply-options)
-  (ldr-boot-arg *cpu* *opt-image*))
+  (if (/= (watch-option) 0)
+      2
+      (progn
+        (apply-options)
+        (let ((r (ldr-boot-arg *cpu* *opt-image*)))
+          (when (= r 0)
+            (watch-begin)
+            (when (= *opt-flip-log* 1) (time-start *gcm-rsx*)))
+          r))))
+
+(defun machine-before-load () (hle-state-before-load))
+(defun machine-state-check (r) (declare (type (signed-byte 32) r)) (hle-state-after-load r))
 
 (defun machine-loaded ()
   "a state was loaded: the recompiler starts empty, the options again"
   (rec:rec-reset)
   (apply-options)
+  (watch-begin)
+  (setq *time-log* 0)
+  (when (= *opt-flip-log* 1) (time-start *gcm-rsx*))
   nil)
 
 (defun machine-run (until)
@@ -150,15 +256,25 @@
          " failed " (udec (rsxvk:psh-failed rsxvk:*present-shaders*))
          " untranslated " (udec (rsxvk:psh-untranslated rsxvk:*present-shaders*))
          " textures " (udec (rsxvk:tc-uploads rsxvk:*texcache*))
-         " full " (udec (rsxvk:tc-full rsxvk:*texcache*)))))
+         " full " (udec (rsxvk:tc-full rsxvk:*texcache*))
+         ;; the RSX's own counts, which --no-gpu keeps too (the presenter's above stay 0)
+         " rsx draws " (udec (isa.rsx:rsx-draws *gcm-rsx*)) " clears " (udec (isa.rsx:rsx-clears *gcm-rsx*))
+         " transfers " (udec (isa.rsx:rsx-transfers *gcm-rsx*)) " blits " (udec (isa.rsx:rsx-blits *gcm-rsx*))
+         " cpu frames " (udec (isa.rsx:rsx-cpu-frames *gcm-rsx*)))))
 
 (defun machine-summary (real-us)
   "the run's summary lines"
   (declare (type u64 real-us))
   (let ((virtual (clock-now)) (n (flips)))
+    ;; what made the frames, from the RSX itself: with --no-gpu the presenter counts nothing
     (say 0 "run: instructions " (udec *run-total*) ", threads " (udec *thr-created*)
-         ", flips " (udec n) ", draws " (udec (present:pr-draws present:*present*))
-         ", clears " (udec (present:pr-clears present:*present*)))
+         ", flips " (udec n) ", draws " (udec (isa.rsx:rsx-draws *gcm-rsx*))
+         ", clears " (udec (isa.rsx:rsx-clears *gcm-rsx*)) ", transfers " (udec (isa.rsx:rsx-transfers *gcm-rsx*))
+         ", blits " (udec (isa.rsx:rsx-blits *gcm-rsx*)) ", frames the CPU wrote " (udec (isa.rsx:rsx-cpu-frames *gcm-rsx*)))
+    (unless (= (isa.rsx:rsx-first-draw *gcm-rsx*) 0)
+      (say 0 "run: first draw in frame " (udec (isa.rsx:rsx-first-draw *gcm-rsx*))))
+    (unless (= (isa.rsx:rsx-first-content *gcm-rsx*) 0)
+      (say 0 "run: first flip showing more than one colour: " (udec (isa.rsx:rsx-first-content *gcm-rsx*))))
     (say 0 "run: todo calls " (udec *run-todo*) ", unknown calls " (udec *run-unknown*))
     (host-write-string "run: virtual ")
     (say-hundredths (ratio100 virtual 1000000))

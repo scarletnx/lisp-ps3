@@ -1,0 +1,88 @@
+ok instance at 0
+ok instance not aligned
+ok instance
+ok instance twice
+ok taskset
+ok task A created, enabled and ready
+ok task A wrote argument + 1, the taskset argument and the instance
+ok task A exited, its bits clear
+ok task ELF not aligned
+ok task B waits for its signal
+ok signal to no task
+ok signal
+ok task B went on and exited
+ok queue on SPU port 5
+ok port 5 taken
+ok one event: source, the SPU thread, port and value, mailbox word; the task read CELL_OK
+ok detach port 5
+ok port 5 free
+ok join
+ok joined taskset is gone
+ok second taskset, workload 1
+ok queue: ANY2ANY, 2 entries of 16 bytes
+ok attach
+ok push to no queue
+ok push from a buffer not aligned
+ok task C waits
+ok push 1: entry 0, both push pointers 1, the waiter signalled (signalled 1)
+ok task C read entry 0
+ok push 2: entry 1, the waiter of slot 14 signalled, signalled 29 -> 0
+ok task D read entry 1
+ok full: AGAIN, nothing written
+ok full, blocking: the call retries
+ok pointer 2 is entry 0; no waiter left to signal
+ok another push still open: AGAIN
+ok pointer 3 is entry 1, then both wrap to 0
+ok queue not aligned: the SPURS task error
+ok a queue initialized again: its memory is not zero
+ok the PPU pushes to no SPU2PPU queue
+ok join the second taskset
+ok flag, clear mode auto
+ok wait before the attach
+ok attach: a queue on the first dynamic port
+ok met at once (OR): mask 1, bit 0 cleared
+ok not met: the thread waits to call again, its mask in the flag
+ok the event ends the wait: mask 4, nothing pending; the task's send got CELL_OK
+ok clear bit 1
+ok detach
+ok PPU2SPU queue
+ok push: entry 0, push pointer and pushes completed 1, the popper signalled
+ok task F read entry 0
+ok full after 2: AGAIN
+ok pointer 2 is entry 0 again
+ok SPU2PPU SPURS queue: size, depth, buffer, direction
+ok empty: AGAIN
+ok empty, blocking: the call retries
+ok an open push is not there yet
+ok peek: the entry, nothing moves
+ok pop: entry 0, pops 1, the first waiter signalled
+ok pop at pointer 3: entry 1, pops wrap to 0
+ok the PPU pushes to no SPU2PPU queue
+ok PPU2SPU: 2 pushes, entry 0 written, pushes 2
+ok full while the pop is open: AGAIN
+ok the pop done: pushes 3
+ok the PPU pops from no PPU2SPU queue
+ok join the fourth taskset
+ok chain entry 0
+ok no job grabbed
+ok descriptor size neither 64 nor a multiple of 128
+ok job manager revision 1
+ok attribute
+ok chain: its PC the entry, the next workload, the instance
+ok guard
+ok run
+ok job 1 ran; the chain waits on its guard
+ok notify
+ok the list's 2 jobs ran; END keeps the PC; the guard reset
+ok the appended job ran
+spurs: job chain 00219000 halts with 80410A18 at 00219628
+ok an unknown command halts the chain
+ok notify a guard at 0
+ok shutdown
+ok join: the chain's error; no workload left
+ok run a joined chain
+ok sys_spu_initialize, 6 raw SPUs
+ok sys_spu_initialize, 1 raw SPU
+ok spu printf callbacks kept
+ok spu printf callbacks cleared
+[exit 0]

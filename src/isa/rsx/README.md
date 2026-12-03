@@ -91,7 +91,17 @@ method (`GCM_FLIP_COMMAND`, `GCM_FLIP_HEAD`) calls `rsx-flip`: the buffer
 becomes `flip-buffer`, `flips` counts it, `flip-status` becomes 0
 (`CELL_GCM_DISPLAY_FLIP_STATUS_DONE`), label 1 (16 bytes at `label-base` +
 #x10, what `cellGcmSetWaitFlip` waits on) is cleared, and `flip-handlers`
-counts a flip handler call the HLE owes the PPU.
+counts a flip handler call the HLE owes the PPU. Before the event the
+buffer's bytes are hashed: `first-content` keeps the first flip showing more
+than one colour, and `cpu-frames` counts the flips whose bytes changed since
+that buffer's previous flip with no RSX write into it (`display-written`,
+which `rsx-display-wrote` sets for copies, uploads and the presenter's
+write-back). `transfers` counts NV0039 copies, `blits` NV308A uploads and
+NV3089 blits, `draws` and `clears` the 3D engine's, presenter or not, and
+`first-draw` the frame of the first draw. `GCM_SET_USER_COMMAND`
+raises the user interrupt: its cause joins `user-causes` (16 at most, the
+FIFO waits beyond), one user handler call owed for each
+(`rsx-take-user-cause` hands the oldest out).
 
 Events: after each `gfx-clear` (one per surface of a `CLEAR_SURFACE`),
 each `gfx-draw` and each flip, the RSX calls `(rsx-event rsx kind)` with
@@ -208,8 +218,9 @@ The HLE owns one machine, `*gcm-rsx*` (`SYS.PS3.LV2` uses `ISA.RSX`).
   `_cellGcmSetFlipCommand` (no flush), `...WithWaitLabel` (a semaphore
   acquire first), `SetWaitFlip` (acquire label 1 == 0), `Get/Reset/
   SetFlipStatus` (`GetFlipStatus` runs the FIFO first), `SetFlipMode`,
-  the handlers, `GetLastFlipTime`, `GetVBlankCount`.
-* Tiles and z-cull: `SetTile` (checked, packed into the guest's tile
+  `SetFlipImmediate` (`rsx-flip` at once, without the FIFO), the
+  handlers, `GetLastFlipTime`, `GetVBlankCount`.
+* Tiles and z-cull: `SetTile` and `SetTileInfo` (checked, packed into the guest's tile
   info as the real library packs it; the RSX does not untile yet),
   `BindZcull`/`SetZcull`, `GetTiledPitchSize` (the table of pitches).
 
@@ -229,8 +240,9 @@ polling REF or a label between sleeps (GTA does: see below).
 60 times a second (the scheduler, until there is a timer). It counts
 `cellGcmGetVBlankCount` and owes the vblank handler a call.
 `(gcm-next-handler)` returns the OPD of a handler the RSX owes the PPU (0
-for none), flip handlers first, with its argument in `*gcm-handler-arg*`
-(the head, 1); the scheduler runs it as the interrupt thread would:
+for none), flip handlers first (their argument in `*gcm-handler-arg*` is
+the head, 1), then user handlers (the user command's cause), then vblank
+handlers (the head); the scheduler runs it as the interrupt thread would:
 `handler(arg)` on a stack of its own, to completion, before the threads
 continue.
 
@@ -284,6 +296,7 @@ plus NV406E, GCM flips, NV0039, NV308A; the rest are named registers.
 | Test | What |
 |---|---|
 | `rsx_fifo` | a hand-built command buffer in steps of PUT: state, draws and clears, a call, labels, a blocking acquire, a flip, a copy, an error |
+| `rsx_frames` | what makes a frame with no presenter: copies, an upload, a scaled blit, a draw, a clear, and the flips showing bytes the CPU wrote |
 | `rsx_plan` | the method table, format tables against the Vulkan registry, per-method and per-draw Vulkan plans |
 | `lower_rsx` | the FIFO and methods through `ctil --emit` and `cc`, against golden output |
 | `hle_gcm` | cellGcmSys: init, the IO map, labels, the command buffer and its wrap, flips, flip status, handlers, tiles |

@@ -213,13 +213,19 @@
 (defun gcm-next-handler ()
   "The next handler call the RSX owes the PPU -> the OPD of the handler (0
    for none); its argument is then *GCM-HANDLER-ARG*. Flip handlers first,
-   then vblank handlers. The scheduler runs it as an interrupt thread would:
+   then user handlers (the cause of each user command, in order), then
+   vblank handlers. The scheduler runs it as an interrupt thread would:
    handler(arg), on a stack of its own."
   (let ((r *gcm-rsx*))
+    (when (and (> (rsx-user-count r) 0) (= *gcm-user-handler* 0))
+      (loop while (> (rsx-user-count r) 0) do (rsx-take-user-cause r)))   ; nobody to tell
     (cond ((and (> (rsx-flip-handlers r) 0) (/= *gcm-flip-handler* 0))
            (setf (rsx-flip-handlers r) (- (rsx-flip-handlers r) 1))
            (setq *gcm-handler-arg* 1)            ; the head
            *gcm-flip-handler*)
+          ((> (rsx-user-count r) 0)
+           (setq *gcm-handler-arg* (rsx-take-user-cause r))
+           *gcm-user-handler*)
           ((> *gcm-vblank-handlers* 0)
            (setq *gcm-vblank-handlers* (- *gcm-vblank-handlers* 1) *gcm-handler-arg* 1)
            *gcm-vblank-handler*)
@@ -517,6 +523,11 @@
 
 ;;; ---- display buffers and flips -------------------------------------------------------------------
 
+(defun time-flip-check ()
+  "the flip log's line (timeline.lisp) when the RSX flipped since the last one"
+  (unless (= (rsx-flips *gcm-rsx*) *time-flips*)
+    (time-flip-line *gcm-rsx* (sched-usec) (clock-now))))
+
 (defhle "cellGcmSys" "cellGcmSetDisplayBuffer"
     ((id u8) (offset u32) (pitch u32) (width u32) (height u32))
   (gcm-trace "cellGcmSetDisplayBuffer" id offset pitch width height)
@@ -612,6 +623,14 @@
   (gcm-command context (gcm-method NV406E_SEMAPHORE_OFFSET) 2 (* 16 (ldb (byte 8 0) label)) value)
   (gcm-prepare-flip context id))
 
+(defhle "cellGcmSys" "cellGcmSetFlipImmediate" ((id u8))
+  ;; the flip, without the FIFO: display buffer ID now, the flip handler owed
+  (gcm-trace "flip immediate" id)
+  (cond ((> id 7) cell_gcm_error_failure)
+        (t (rsx-flip *gcm-rsx* id)
+           (setq *gcm-last-flip-time* (clock-now))
+           cell_ok)))
+
 (defhle "cellGcmSys" "cellGcmSetWaitFlip" ((context u32))
   (:returns void)
   ;; the FIFO waits until the last flip is done: label 1 is 0 (rsx-flip clears it)
@@ -645,9 +664,9 @@
 
 ;;; ---- tiles and z-cull ----------------------------------------------------------------------------
 
-(defhle "cellGcmSys" "cellGcmSetTile"
-    ((index u8) (location u8) (offset u32) (size u32) (pitch u32) (comp u8) (base u16) (bank u8))
-  (gcm-trace "cellGcmSetTile" index location offset size pitch comp base bank)
+(defun gcm-set-tile (index location offset size pitch comp base bank)
+  "check a tile region and record it in the guest's tile info -> CELL_OK or an error"
+  (declare (type (unsigned-byte 32) index location offset size pitch comp base bank))
   (cond ((or (>= index 15) (>= base 2048) (>= bank 4)) cell_gcm_error_invalid_value)
         ((or (/= (logand offset #xFFFF) 0) (/= (logand size #xFFFF) 0) (/= (logand pitch #xFF) 0))
          cell_gcm_error_invalid_alignment)
@@ -664,6 +683,18 @@
            (guest-set cell-gcm-tile-info format t0
                       (wrap 32 (logior base (ash (+ base (ash last -16)) 13) (ash comp 26) (ash 1 30)))))
          cell_ok)))
+
+(defhle "cellGcmSys" "cellGcmSetTile"
+    ((index u8) (location u8) (offset u32) (size u32) (pitch u32) (comp u8) (base u16) (bank u8))
+  (gcm-trace "cellGcmSetTile" index location offset size pitch comp base bank)
+  (gcm-set-tile index location offset size pitch comp base bank))
+
+;; the same region without binding it (RPCS3's cellGcmSys.cpp [RPCS3]): the
+;; tile is in effect from cellGcmBindTile on
+(defhle "cellGcmSys" "cellGcmSetTileInfo"
+    ((index u8) (location u8) (offset u32) (size u32) (pitch u32) (comp u8) (base u16) (bank u8))
+  (gcm-trace "cellGcmSetTileInfo" index location offset size pitch comp base bank)
+  (gcm-set-tile index location offset size pitch comp base bank))
 
 (defhle "cellGcmSys" "cellGcmBindTile" ((index u8))
   (if (>= index 15) cell_gcm_error_invalid_value cell_ok))
@@ -737,8 +768,17 @@
   (gcm-tiled-pitch size))
 
 (defhle-todo "cellGcmSys"
-  "cellGcmInitSystemMode" "cellGcmTerminate" "cellGcmSetFlipImmediate" "cellGcmGetNotifyDataAddress"
+  "cellGcmInitSystemMode" "cellGcmTerminate" "cellGcmGetNotifyDataAddress"
   "cellGcmDumpGraphicsError" "cellGcmSortRemapEaIoAddress" "cellGcmInitCursor"
   "cellGcmSetCursorPosition" "cellGcmSetCursorDisable" "cellGcmSetCursorEnable" "cellGcmUpdateCursor"
-  "cellGcmSetCursorImageOffset" "cellGcmGetDisplayBufferByFlipIndex"
-  "cellGcmSetTileInfo")
+  "cellGcmSetCursorImageOffset" "cellGcmGetDisplayBufferByFlipIndex")
+
+(defun gcm-report ()
+  "a line on the RSX's FIFO: GET, PUT, why it stopped, and the words around GET"
+  (let* ((rsx *gcm-rsx*) (control (rsx-control rsx)))
+    (unless (= control 0)
+      (let* ((get (mem-read 32 (+ control 4))) (ea (rsx-io rsx (wrap 32 (- get 8)))))
+        (lib:say 0 "  rsx get " (hex get 8) " put " (hex (mem-read 32 control) 8) " status " (udec (rsx-status rsx))
+                 " commands " (udec (rsx-commands rsx)) " words from get-8 " (hex (mem-read 32 ea) 8) " "
+                 (hex (mem-read 32 (+ ea 4)) 8) " " (hex (mem-read 32 (+ ea 8)) 8) " " (hex (mem-read 32 (+ ea 12)) 8) " "
+                 (hex (mem-read 32 (+ ea 16)) 8) " " (hex (mem-read 32 (+ ea 20)) 8))))))

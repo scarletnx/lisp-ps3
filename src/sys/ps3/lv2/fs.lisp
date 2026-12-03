@@ -42,9 +42,11 @@
 
 (declaim (type (simple-array (signed-byte 32) (64)) *fs-fd-host*)
          (type (simple-array (unsigned-byte 8) (64)) *fs-fd-disc*)
-         (type (simple-array (unsigned-byte 32) (64)) *fs-fd-lba*)
+         (type (simple-array (unsigned-byte 32) (64)) *fs-fd-lba* *fs-fd-flags*)
          (type (simple-array (unsigned-byte 64) (64)) *fs-fd-size* *fs-fd-pos*))
 (defparameter *fs-fd-host* (make-array 64 :element-type '(signed-byte 32) :initial-element -1))
+;; the flags a descriptor was opened with (CELL_FS_O_...)
+(defparameter *fs-fd-flags* (make-array 64 :element-type '(unsigned-byte 32) :initial-element 0))
 ;; a descriptor of a file on the disc (*FS-FD-DISC* 1): its first sector,
 ;; size and position; *FS-FD-HOST* then holds FS-DISC-HANDLE
 (defparameter *fs-fd-disc* (make-array 64 :element-type '(unsigned-byte 8) :initial-element 0))
@@ -190,9 +192,13 @@
           (disc-lookup (+ ea fs-bdvd-len 1) (- len fs-bdvd-len 1)))
       disc-none))
 
+;; the descriptors of the HLE's own files: the disc's, and the flash codecs of codec.lisp
+(defconstant fs-fd-flash 2)
+
 (defun fs-disc-fd-p (fd)
+  "T for a descriptor of the disc or of a flash codec: read-only, its position and size kept here"
   (declare (type (unsigned-byte 32) fd))
-  (and (>= (fs-host fd) 0) (= (aref *fs-fd-disc* (- fd fs-fd-base)) 1)))
+  (and (>= (fs-host fd) 0) (/= (aref *fs-fd-disc* (- fd fs-fd-base)) 0)))
 
 (defun fs-host (fd)
   "the host handle of descriptor FD, or -1"
@@ -222,6 +228,19 @@
   ;; TODO: MODE (permissions of a new file), ARG/SIZE (SDATA and MSELF options)
   (when (or (= fd 0) (= path 0)) (return-from hle cell_efault))
   (fs-with-path (path len err) path 0
+    ;; a codec of the firmware's flash: our image (codec.lisp), read-only
+    (let ((codec (codec-flash-path path len)))
+      (unless (= codec 0)
+      (let ((slot fs-fd-max))
+        (dotimes (i fs-fd-max)
+          (when (and (= slot fs-fd-max) (< (aref *fs-fd-host* i) 0)) (setq slot i)))
+        (cond ((= slot fs-fd-max) (return-from hle cell_emfile))
+              ((/= (logand flags cell_fs_o_accmode) cell_fs_o_rdonly) (return-from hle cell_erofs)))
+        (setf (aref *fs-fd-host* slot) fs-disc-handle (aref *fs-fd-disc* slot) fs-fd-flash
+              (aref *fs-fd-flags* slot) (wrap 32 flags)
+              (aref *fs-fd-lba* slot) codec (aref *fs-fd-size* slot) codec-image-size (aref *fs-fd-pos* slot) 0)
+        (mem-write 32 fd (+ fs-fd-base slot))
+        (return-from hle cell_ok))))
     (when (/= err cell_ok) (return-from hle err))
     (let ((slot fs-fd-max))
       (dotimes (i fs-fd-max)
@@ -233,13 +252,14 @@
                (cond ((/= (logand flags cell_fs_o_accmode) cell_fs_o_rdonly) (return-from hle cell_erofs))
                      ((= *disc-dir* 1) (return-from hle cell_eisdir)))
                (setf (aref *fs-fd-host* slot) fs-disc-handle (aref *fs-fd-disc* slot) 1
+                     (aref *fs-fd-flags* slot) (wrap 32 flags)
                      (aref *fs-fd-lba* slot) *disc-lba* (aref *fs-fd-size* slot) *disc-size*
                      (aref *fs-fd-pos* slot) 0)
                (mem-write 32 fd (+ fs-fd-base slot))
                (return-from hle cell_ok))))
       (let ((h (host-fs-open path len (wrap 32 flags))))
         (when (< h 0) (return-from hle (fs-host-error h)))
-        (setf (aref *fs-fd-host* slot) h)
+        (setf (aref *fs-fd-host* slot) h (aref *fs-fd-flags* slot) (wrap 32 flags))
         (mem-write 32 fd (+ fs-fd-base slot))
         cell_ok))))
 
@@ -257,10 +277,13 @@
           ((and (= buf 0) (/= nbytes 0)) cell_efault)
           ((fs-disc-fd-p fd)
            (let* ((i (- fd fs-fd-base)) (pos (aref *fs-fd-pos* i))
-                  (n (if (>= pos (aref *fs-fd-size* i))
-                         0
-                         (disc-read (aref *fs-fd-lba* i) pos
-                                    (min nbytes (- (aref *fs-fd-size* i) pos)) buf))))
+                  (n (cond ((>= pos (aref *fs-fd-size* i)) 0)
+                           ((= (aref *fs-fd-disc* i) fs-fd-flash)
+                            (let ((k (min nbytes (- (aref *fs-fd-size* i) pos))))
+                              (dotimes (j k) (mem-write 8 (+ buf j) (codec-image-byte (aref *fs-fd-lba* i) (+ pos j))))
+                              k))
+                           (t (disc-read (aref *fs-fd-lba* i) pos
+                                         (min nbytes (- (aref *fs-fd-size* i) pos)) buf)))))
              (cond ((< n 0) cell_eio)
                    (t (setf (aref *fs-fd-pos* i) (+ pos n))
                       (when (/= nread 0) (mem-write 64 nread n))
@@ -306,6 +329,9 @@
 (deflv2 808 "sys_fs_stat" ((path u32) (sb u32))
   (when (or (= path 0) (= sb 0)) (return-from hle cell_efault))
   (fs-with-path (path len err) path 0
+    (unless (= (codec-flash-path path len) 0)
+      (fs-write-stat sb (logior cell_fs_s_ifreg #o444) codec-image-size)
+      (return-from hle cell_ok))
     (when (/= err cell_ok) (return-from hle err))
     (let ((d (fs-disc-path path len)))
       (cond ((= d disc-not-found) (return-from hle cell_enoent))
@@ -354,7 +380,66 @@
 
 (defhle-todo "sys_fs"
   "cellFsOpendir" "cellFsReaddir" "cellFsClosedir" "cellFsRename" "cellFsRmdir" "cellFsUnlink"
-  "cellFsFsync" "cellFsTruncate" "cellFsFtruncate" "cellFsUtime" "cellFsChmod"
-  "cellFsGetFreeSize" "cellFsGetBlockSize" "cellFsFGetBlockSize" "cellFsSdataOpen"
+  "cellFsTruncate" "cellFsFtruncate" "cellFsUtime" "cellFsChmod"
+  "cellFsGetBlockSize" "cellFsFGetBlockSize" "cellFsSdataOpen"
   "cellFsReadWithOffset" "cellFsWriteWithOffset" "cellFsGetDirectoryEntries"
   "cellFsAioInit" "cellFsAioFinish" "cellFsAioRead" "cellFsAioWrite" "cellFsAioCancel")
+
+;;; ---- fsync and free space ----------------------------------------------------------
+;;;; As RPCS3's sys_fs.cpp and cellFs.cpp read them [RPCS3] (facts only):
+;;;; fsync wants a descriptor open for writing; cellFsGetFreeSize asks
+;;;; LV2 (fcntl 0xC0000002) for /dev_hdd0, 40 GiB less a byte in 4 KiB
+;;;; blocks, and sys_fs_disk_free for the other devices: /dev_hdd1 2 GiB
+;;;; less a sector in its 32 KiB blocks, a USB device 40 GiB less a
+;;;; sector in 4 KiB blocks, the disc none (CELL_ENOTDIR), /app_home no
+;;;; answer (CELL_ENOTSUP). Writes reach the host at once (write(2)), so
+;;;; there is nothing to sync.
+
+(deflv2 820 "sys_fs_fsync" ((fd u32))
+  (if (or (< (fs-host fd) 0)
+          (= (logand (aref *fs-fd-flags* (- fd fs-fd-base)) cell_fs_o_accmode) cell_fs_o_rdonly))
+      cell_ebadf
+      cell_ok))
+
+(defhle "sys_fs" "cellFsFsync" ((fd u32)) (call-lv2 "sys_fs_fsync" cpu fd))
+
+(defconstant cell_fs_max_mp_length 31)
+
+(defun fs-device-len (path len)
+  "the length of PATH's first component with its leading slash: 9 for /dev_hdd1/a"
+  (declare (type (unsigned-byte 32) path len))
+  (let ((n 1))
+    (declare (type (unsigned-byte 32) n))
+    (loop while (and (< n len) (/= (mem-read 8 (+ path n)) ascii-slash)) do (setq n (+ n 1)))
+    n))
+
+;; T when the LEN-byte device name at EA is exactly the string literal S
+(defmacro fs-device= (ea len s)
+  `(and (= ,len ,(length s)) (guest-bytes= ,ea ,s)))
+
+(defhle "sys_fs" "cellFsGetFreeSize" ((path u32) (block-size u32) (block-count u32))
+  (when (or (= path 0) (= block-size 0) (= block-count 0)) (return-from hle cell_efault))
+  (mem-write 32 block-size 0)
+  (mem-write 64 block-count 0)
+  (let ((len (guest-strnlen path cell_fs_max_fs_path_length)))
+    (when (fs-under-mount path len "/dev_hdd0")
+      (mem-write 32 block-size 4096)
+      (mem-write 64 block-count (floor (- (* 40 1024 1024 1024) 1) 4096))
+      (return-from hle cell_ok))
+    (cond ((= len 0) cell_einval)
+          ((and (= len 1) (= (mem-read 8 path) ascii-slash)) cell_enotsup)
+          ((> len cell_fs_max_mp_length) cell_enametoolong)
+          ((or (/= (mem-read 8 path) ascii-slash) (= (mem-read 8 (+ path 1)) ascii-slash)) cell_einval)
+          (t
+           (let ((n (fs-device-len path len)))
+             (cond ((fs-device= path n "/dev_hdd1")
+                    (mem-write 32 block-size 32768)
+                    (mem-write 64 block-count (floor (- #x80000000 512) 32768))
+                    cell_ok)
+                   ((fs-device= path n "/dev_usb000")
+                    (mem-write 32 block-size 4096)
+                    (mem-write 64 block-count (floor (- (* 40 1024 1024 1024) 512) 4096))
+                    cell_ok)
+                   ((fs-device= path n "/dev_bdvd") cell_enotdir)
+                   ((fs-device= path n "/app_home") cell_enotsup)
+                   (t cell_einval)))))))

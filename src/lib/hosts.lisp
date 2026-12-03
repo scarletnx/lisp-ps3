@@ -78,6 +78,14 @@
   (cond ((ref-host-file h) (setf (aref *ref-host-handles* h) nil) 0)
         (t host-file-ebadf)))
 
+;; entry INDEX of the host directory named by the LEN bytes at PATH, by name
+;; in byte order: its name (at most MAX bytes, no NUL) at guest NAME -> its
+;; length, plus #x10000 for a directory; HOST-FILE-ENOENT past the last
+;; (unix: as host-fs-dirent lists the platform's file system). Reference: no
+;; directory.
+(defhost host-file-dirent ((path u32) (len u32) (index u32) (name u32) (max u32)) s32
+  host-file-enoent)
+
 ;;; ---- console -----------------------------------------------------------------------
 
 ;; write the LEN guest bytes at EA to the console as text (a title, a path)
@@ -112,6 +120,14 @@
 ;; from the top, 0..255 centred at #x80. Reference: centred.
 (defhost host-pad-axes ((port u32)) u32
   #x80808080)
+
+;; touch PANEL (0 the front, 1 the rear): bit 32 set while it is touched,
+;; then where, x in bits 16..31 and y in bits 0..15, each 0..65535 across
+;; the window from its top left. The unix resolute: a pad script's touch
+;; commands, else SDL 3 (the mouse's left button touches the front, its
+;; right button the rear). Reference: not touched.
+(defhost host-pointer ((panel u32)) u64
+  0)
 
 (defvar *ref-audio-blocks* 0 "Reference only: port blocks the host received")
 (defvar *ref-audio-periods* 0 "Reference only: periods the host played")

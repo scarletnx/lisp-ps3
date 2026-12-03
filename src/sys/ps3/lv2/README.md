@@ -5,7 +5,7 @@ written in Lisp. No firmware files are used. Function bodies are runtime
 code (static subset, `docs/lisp.md`); the tables, NIDs and dispatchers are
 built at compile time.
 
-Package `SYS.PS3.LV2` (uses `CORE`, `ISA.PPC`, `ISA.RSX`; imports SHA-1 and
+Package `SYS.PS3.LV2` (uses `CORE`, `ISA.PPC`, `ISA.RSX`, names `ISA.SPU`'s exports; imports SHA-1 and
 the guest structs from `LIB`, src/lib/sha1.lisp and gstruct.lisp, and
 exports the latter again). `plat.lisp` is the PS3 machine's glue (RSX,
 vblank, audio, handlers on the scheduler's clock); the machine's other glue
@@ -23,10 +23,21 @@ is `src/sys/ps3/present.lisp` (the RSX's events to the presenter).
 | `sync.lisp` | the LV2 object table; lwmutex, lwcond, mutex, cond, semaphore, rwlock, event flag |
 | `event.lisp` | event queues and ports |
 | `timer.lisp` | current time, `sys_timer_usleep`/`sleep`, timers |
+| `mmapper.lisp` | the mmapper: address areas, memory objects mapped into them (syscalls and sysPrxForUser's wrappers) |
 | `prx4user.lisp` | sysPrxForUser: TLS, lwmutex, lwcond, spinlocks, threads, atexit, once, exit(spawn), libc bits |
+| `timeline.lisp` | the kit's `--flip-log`: a line per flip, its times and the RSX's counts |
+| `watch.lisp` | the kit's `--watch`: each write to a few bytes of guest memory, its writer and pc |
 | `sched.lisp` | the scheduler: `sched-run` |
 | `sysutil.lisp` | cellSysutil callbacks + system params, cellSysmodule |
 | `vidout.lisp`, `pad.lisp`, `gcmsys.lisp`, `fs.lisp` | cellVideoOut, cellPad (sys_io), cellGcmSys, cellFs (sys_fs) |
+| `kbmouse.lisp` | cellKb and cellMouse (sys_io): no keyboard or mouse connected |
+| `rtc.lisp` | cellRtc: the current clock, ticks and dates, time_t, weekdays |
+| `net.lisp` | sys_net (libnet) and cellNetCtl: no network, the state Disconnected |
+| `np.lisp` | sceNp and sceNpCommerce2: signed out of PSN (SCE_NP_MANAGER_STATUS_OFFLINE) |
+| `spu.lisp` | the SPU pool: SPU contexts (src/isa/spu, interpreted) the libraries start, run by the scheduler beside the PPU threads |
+| `codec.lisp` | the firmware's flashMP3.pic: an SPU ELF of ours whose entry stops into the HLE, which decodes the MP3 frame through the media layer (src/lib/media.lisp) into the caller's PCM area |
+| `spurs.lisp` | cellSpurs: instances, tasksets, each task on an SPU of the pool, the taskset's system calls, signals, SPU events to LV2 queues, the PPU's side of LF queues (ANY2ANY and version 1) and SPURS queues, event flags a PPU thread waits on |
+| `spursjob.lisp` | cellSpurs job chains: the job manager's commands, guards, each job on an SPU of the pool |
 | `dispatch.lisp` | generated `hle-call`, `hle-call-index`, `hle-resolve`, `hle-find-module`, `lv2-syscall`; `hle-reset`. Loads last. |
 
 ## ABI
@@ -148,7 +159,9 @@ Working: SHA-1/NIDs; dispatch, binding, trap; syscalls 1, 22, 41, 43-49,
 52, 53, 56 (threads), 70-76 (timers), 82, 83, 85-87, 118, 132, 139 (event
 flags), 90-94, 114 (semaphores), 95-99, 111, 112 (lwmutex, lwcond),
 100-110 (mutex, cond), 120-127 (rwlock), 128-131, 133-138, 140 (event
-queues and ports), 141, 142, 144, 145, 147 (time), 348, 349, 352, 403;
+queues and ports), 141, 142, 144, 145, 147 (time), 329-332, 334, 335,
+337 (mmapper; the areas skip the loader's staging area at 0x60000000,
+one mapping of a memory object at a time), 348, 349, 352, 403;
 the scheduler; sysPrxForUser TLS, lwmutex, lwcond, spinlocks, thread
 create/exit/get_id/once/atexit, process exit, exitspawn (ends the
 process), system time, `_sys_memset/memcpy/strlen`; cellSysutil callbacks (delivered
@@ -168,13 +181,13 @@ host, everything registered with `-todo`.
 
 | File | Module(s) | Implemented | TODO (`defhle-todo`) |
 |---|---|---|---|
-| `fsdir.lisp` | sys_fs | `cellFsOpendir/Readdir/Closedir` (`.`, `..`, then the host's entries by name), `Unlink`, `Rmdir`, `Rename`, `Truncate`, `Ftruncate`; the HLE path scratch | AIO, `Fsync`, `Utime`, `Chmod`, free/block sizes, SDATA |
-| `game.lisp` | cellGame, cellSysutil | `BootCheck` (a disc game), `PatchCheck` (never a patch), `DataCheck` (disc, `/dev_hdd0/game/<dir>`), `ContentPermit`, `GetParamInt/String` (PARAM.SFO), `GetSizeKB`, `GetDiscContentInfoUpdatePath`; `cellSysCacheMount/Clear`; a PARAM.SFO reader and writer (`sfo-find`, `sfo-build`) | `CreateGameData`, `DeleteGameData`, `SetParamString`, `ContentErrorDialog`, themes, web paths |
+| `fsdir.lisp`, `fs.lisp` | sys_fs | `cellFsOpendir/Readdir/Closedir` (`.`, `..`, then the host's entries by name), `Unlink`, `Rmdir`, `Rename`, `Truncate`, `Ftruncate`, `Fsync` (syscall 820), `GetFreeSize` (each device's free blocks as LV2 reports them); the HLE path scratch | AIO, `Utime`, `Chmod`, block sizes, SDATA |
+| `game.lisp` | cellGame, cellSysutil | `BootCheck` (a disc game), `PatchCheck` (never a patch), `DataCheck` (disc, `/dev_hdd0/game/<dir>`), `CreateGameData` (a temporary `_GDATA_<n>` directory), `ContentPermit` (which makes it the data's, with its PARAM.SFO), `GetParamInt/String` (PARAM.SFO), `GetSizeKB`, `GetDiscContentInfoUpdatePath`; `cellSysCacheMount/Clear`; a PARAM.SFO reader and writer (`sfo-find`, `sfo-build`) | `DeleteGameData`, `SetParamString`, `ContentErrorDialog`, themes, web paths |
 | `audio.lisp` | cellAudio | `Init/Quit`, `PortOpen/Start/Stop/Close`, `GetPortConfig`, `GetPortTimestamp`, `GetPortBlockTag`, `SetPortLevel`, `AddData`; the mixer period | `Add2chData`, `Add6chData`, notify event queues (need LV2 event queues), personal devices, `SendAck` |
 | `avconf.lisp` | cellSysutil, cellSysutilAvconfExt | `cellAudioOutGetState/Configure/GetConfiguration/GetSoundAvailability(2)/GetNumberOfDevice/GetDeviceInfo`; `cellVideoOutSetGamma/GetGamma/GetScreenSize`, available audio in/out device lists (empty) | device registration, `Configure2`, XV colour, cursor colour, copy control |
 | `sync2.lisp` | cellSync2 | attributes and buffer sizes of all four objects; mutex and semaphore init/finalize/lock/trylock/unlock/acquire/release/count without contention | waiting (needs the scheduler: logs and returns `CELL_SYNC2_ERROR_DEADLK`), conditions, queues |
 | `savedata.lisp` | cellSysutil, cellSaveData | `cellSaveDataListSave/Load(2)`, `AutoSave/Load(2)`, `ListDelete` | fixed, list-auto, user, delete, import/export, list items, overlay |
-| `trophy.lisp` | sceNpTrophy | `Init/Term`, contexts and handles, `RegisterContext` (status callbacks), `GetRequiredDiskSpace` (0), `UnlockTrophy` (no trophies) | game/trophy info, icons, progress, sound level, network sync |
+| `trophy.lisp` | sceNpTrophy | `Init/Term`, contexts and handles, `RegisterContext` (status callbacks), `GetRequiredDiskSpace` (0), `UnlockTrophy` (no trophies), `GetGameInfo` and `GetTrophyUnlockState` (none, none unlocked) | trophy info, icons, progress, sound level, network sync |
 | `pngdec.lisp` | cellPngDec | `Create/Destroy`, `Open` (a file, read whole through sys_fs, or a buffer), `ReadHeader`, `SetParameter` (8-bit RGBA or ARGB), `DecodeData` (any PNG: `src/lib/png.lisp`), `Close`; every refusal printed with its value | the `Ext` calls (partial decoding, SPURS), the chunk getters, other output colour spaces, depths and packing |
 | `jpgdec.lisp` | cellJpgDec | `Create/Destroy`, `Open` (a file, read whole through sys_fs, or a buffer), `ReadHeader` (size, components and colour space from the decoded picture), `SetParameter` (RGBA, ARGB, RGB, grey), `DecodeData`, `Close`, over the media layer (`src/lib/media.lisp`, FFmpeg's mjpeg) | the `Ext` calls, `downScale` other than 1, YCbCr and grey-to-alpha outputs |
 

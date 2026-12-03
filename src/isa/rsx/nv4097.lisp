@@ -47,7 +47,6 @@
   (NV4097_PIPE_NOP #x1718)
   (NV4097_SET_VERTEX_DATA_BASE_INDEX #x173C "added to every index of an indexed draw")
   (NV4097_CLEAR_REPORT_VALUE #x17C8) (NV4097_SET_ZPASS_PIXEL_COUNT_ENABLE #x17CC)
-  (NV4097_GET_REPORT #x1800 "TODO: write a report (timestamp, value) at the report location")
   (NV4097_SET_ZCULL_STATS_ENABLE #x1804)
   (NV4097_ARRAY_ELEMENT16 #x180C "TODO: immediate indices") (NV4097_ARRAY_ELEMENT32 #x1810)
   (NV4097_INLINE_ARRAY #x1818 "TODO: immediate vertices")
@@ -513,7 +512,8 @@
                     (ldb (byte 20 0) (mreg NV4097_SET_VERTEX_DATA_BASE_INDEX))
                     0)
                 0))
-    (setf (rsx-draw-open rsx) 0)
+    (setf (rsx-draw-open rsx) 0 (rsx-draws rsx) (wrap 32 (+ (rsx-draws rsx) 1)))
+    (when (= (rsx-first-draw rsx) 0) (setf (rsx-first-draw rsx) (wrap 32 (+ (rsx-flips rsx) 1))))
     (rsx-event rsx +rsx-event-draw+))
   nil)
 
@@ -572,10 +572,12 @@
         (when (logbitp i targets)
           (gfx-clear-masked gfx 1 i mask (rsx-unorm8 c 16) (rsx-unorm8 c 8) (rsx-unorm8 c 0) (rsx-unorm8 c 24)
                             0.0 0 x y w ht)
+          (setf (rsx-clears rsx) (wrap 32 (+ (rsx-clears rsx) 1)))
           (rsx-event rsx +rsx-event-clear+))))
     (let ((aspects (logior (ash (rsx-bit value 0) 1) (ash (rsx-bit value 1) 2))))
       (unless (= aspects 0)
         (gfx-clear gfx aspects 0 0.0 0.0 0.0 0.0 depth stencil x y w ht)
+        (setf (rsx-clears rsx) (wrap 32 (+ (rsx-clears rsx) 1)))
         (rsx-event rsx +rsx-event-clear+)))))
 
 ;;; ---- programs --------------------------------------------------------------------------------------
@@ -629,3 +631,28 @@
   "once everything before is written: the value, bytes 0 and 2 swapped, at the semaphore"
   (mem-write 32 (rsx-semaphore-4097 rsx)
              (logior (logand value #xFF00FF00) (ash (ldb (byte 8 0) value) 16) (ldb (byte 8 16) value))))
+
+;;; ---- reports ------------------------------------------------------------------------------------
+;;;; GET_REPORT writes a 16-byte report: the time (u64), the value (u32), 0
+;;;; (u32), at the offset in its low 24 bits of the report location
+;;;; (SET_CONTEXT_DMA_REPORT); its type is the top byte (RPCS3's rsx
+;;;; methods, facts only). The RSX here draws nothing itself, so an occlusion
+;;;; query (type 1, the samples that passed the depth test since
+;;;; CLEAR_REPORT_VALUE) answers that every sample of the surface passed:
+;;;; a game then draws what it would have culled, never culls what it should
+;;;; draw. The other types (ZCULL statistics) answer 0. The time is the
+;;;; commands processed so far: it only grows.
+
+(defconstant rsx-report-zpass 1)
+
+(defmethod-rsx NV4097_GET_REPORT #x1800 (value)
+  "the report of type (VALUE >> 24) at offset (VALUE & 0xFFFFFF) of the report location"
+  (let ((a (rsx-address rsx (mreg NV4097_SET_CONTEXT_DMA_REPORT) (ldb (byte 24 0) value))))
+    (unless (= a 0)
+      (mem-write 64 a (rsx-commands rsx))
+      (mem-write 32 (+ a 8)
+                 (if (= (ldb (byte 8 24) value) rsx-report-zpass)
+                     (* (ldb (byte 16 16) (mreg NV4097_SET_SURFACE_CLIP_HORIZONTAL))
+                        (ldb (byte 16 16) (mreg NV4097_SET_SURFACE_CLIP_VERTICAL)))
+                     0))
+      (mem-write 32 (+ a 12) 0))))

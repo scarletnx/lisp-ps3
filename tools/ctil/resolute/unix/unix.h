@@ -27,6 +27,10 @@ uint64_t CTIL_N(host_timebase)(void);
  * Switch's 19.2 MHz */
 uint64_t CTIL_N(host_a64_counter)(void);
 
+/* the AArch32 counter, CNTVCT and CNTPCT of the a57 model (src/isa/a32/sync.lisp): the
+ * A64 counter's */
+uint64_t CTIL_N(host_a32_counter)(void);
+
 /* file loading (src/lib/hosts.lisp): host files read into guest memory, the
  * command line; the PS3 loader's (src/sys/ps3/loader/hosts.lisp): the
  * user's disc key and NPDRM licenses */
@@ -51,6 +55,8 @@ uint64_t CTIL_N(host_time_usec)(uint32_t clock);
 void CTIL_N(host_process_exit)(int32_t status);
 uint64_t CTIL_N(host_pad_state)(uint32_t port);
 uint32_t CTIL_N(host_pad_axes)(uint32_t port);
+uint64_t CTIL_N(host_pointer)(uint32_t panel);
+int32_t CTIL_N(host_file_dirent)(uint32_t path, uint32_t len, uint32_t index, uint32_t name, uint32_t max);
 void CTIL_N(host_pad_script_step)(uint64_t frame);
 uint32_t CTIL_N(host_control_read)(uint64_t frame);
 uint64_t CTIL_N(host_control_arg)(void);
@@ -77,6 +83,7 @@ void CTIL_N(host_audio_period)(uint64_t counter);
  * PCM and pictures to pixels, through FFmpeg's libavcodec and libswscale
  * when the build has it (CTIL_HAVE_FFMPEG) */
 int32_t CTIL_N(host_media_open)(uint32_t codec);
+int32_t CTIL_N(host_media_open_config)(uint32_t codec, uint32_t ea, uint32_t n, uint32_t align);
 void CTIL_N(host_media_close)(uint32_t h);
 void CTIL_N(host_media_put)(uint32_t h, uint32_t i, uint32_t b);
 int32_t CTIL_N(host_media_decode)(uint32_t h, uint32_t n);

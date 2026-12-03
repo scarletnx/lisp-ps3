@@ -15,13 +15,14 @@
     ;; what the loader binds and boots with
     #:hle-resolve #:hle-find-module #:hle-install-thunks #:hle-bind-unknown
     #:hle-opd-address #:hle-thunk-address #:hle-reset #:hle-init-main-thread
+    #:hle-state-before-load #:hle-state-after-load
     #:arena-alloc #:*stack-arena* #:*hle-stop*
     ;; the run loop and the loader: audio periods, the game's PARAM.SFO
     #:audio-update #:hle-set-game-sfo #:*process-sdk-version*
     ;; the disc (/dev_bdvd), defined over the boot image by the loader
     #:disc-lookup #:disc-read #:*disc-lba* #:*disc-size* #:*disc-dir* #:disc-none #:disc-not-found
     ;; the scheduler
-    #:sched-run #:sched-current-cpu #:ppu-copy-state #:sched-report #:*sched-until* #:*sched-profile* #:sched-profile-report #:hle-write-calls #:clock-now #:*sched-stop* #:*sched-insn* #:*sched-log* #:*sched-quantum* #:*clock-ipus* #:*thr-created*
+    #:watch-start #:watch-check #:sched-usec #:time-start #:time-flip-line #:*time-log* #:*time-ppu* #:*time-spu* #:*time-plat* #:sched-run #:sched-current-cpu #:ppu-copy-state #:sched-report #:*sched-until* #:*sched-profile* #:sched-profile-report #:hle-write-calls #:clock-now #:*sched-stop* #:*sched-insn* #:*sched-log* #:*sched-quantum* #:*clock-ipus* #:*thr-created*
     #:sched-stop-max-steps #:sched-stop-exception #:sched-stop-hle-todo #:sched-stop-hle-unknown
     #:sched-stop-syscall-todo #:sched-stop-syscall-unknown #:sched-stop-exit #:sched-stop-deadlock
     #:define-guest-struct #:guest-ref #:guest-set #:guest-offset #:guest-sizeof
