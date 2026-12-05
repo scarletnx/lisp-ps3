@@ -306,7 +306,11 @@
   (declare (type (unsigned-byte 32) slot))
   (let ((cpu (spu-cpu slot)))
     (lib:say 1 "spu " (udec slot) ": halted at pc " (hex (isa.spu:spu-pc cpu) 5) ", status "
-             (hex (isa.spu:spu-status cpu) 4) ", MFC error " (hex (isa.spu:spu-mfc-error cpu) 4))))
+             (hex (isa.spu:spu-status cpu) 4) ", MFC error " (hex (isa.spu:spu-mfc-error cpu) 4))
+    (when (and (>= lib:*fmt-verbose* 1) (/= (isa.spu:spu-mfc-error cpu) 0))
+      (host-write-string "spu ") (host-write-udec slot) (host-write-string ": MFC ")
+      (isa.spu:mfc-error-say cpu)
+      (host-newline))))
 
 ;; SLOT's SPU for at most BUDGET instructions -> how many ran: the
 ;; interpreter here; a recompiler of SPU code redefines it (src/rec)
@@ -371,7 +375,9 @@
   "T when SLOT's SPU has code to run: it is running, and not blocked on a
    channel whose count is still 0, or blocked with an interrupt to take. A
    slot whose host thread runs it now is taken as runnable without a look
-   at its context, which is that thread's (the host mode)"
+   at its context, which is that thread's (the host mode). An SPU blocked
+   on SPU_RdEventStat has no turn in which to see that its reservation was
+   lost, so the look happens here: the event is what ends its wait"
   (declare (type (unsigned-byte 32) slot))
   (and (= (aref *spu-state* slot) spu-running)
        (or (= (aref *unit-running* slot) 1)
@@ -379,7 +385,7 @@
              (or (not (logtest (isa.spu:spu-status cpu) isa.spu:+spu-waiting+))
                  (progn
                    ;; a lost reservation is an event too, and may be the interrupt
-                   (when (= (isa.spu:spu-ie cpu) 1) (spu-line-lost cpu))
+                   (when (or (= (isa.spu:spu-wait-ch cpu) 0) (= (isa.spu:spu-ie cpu) 1)) (spu-line-lost cpu))
                    (or (/= (isa.spu::spu-chcnt cpu (isa.spu:spu-wait-ch cpu)) 0)
                        (isa.spu:spu-interrupt-pending cpu))))))))
 
@@ -457,14 +463,17 @@
     most))
 
 (defun spu-report ()
-  "a line per SPU in use: its state, owner tag, pc and status"
+  "a line per SPU in use: its state, owner tag, pc and status, the channel it waits on, its
+   reserved line, its pending events with their mask, its decrementer"
   (dotimes (i spu-max)
     (unless (= (aref *spu-state* i) spu-free)
       (let ((cpu (spu-cpu i)))
         (lib:say 0 "  spu " (udec i) " state " (udec (aref *spu-state* i)) " tag " (udec (aref *spu-tag* i))
                  " pc " (hex (isa.spu:spu-pc cpu) 5) " status " (hex (isa.spu:spu-status cpu) 4)
                  " channel " (udec (isa.spu:spu-wait-ch cpu)) " instructions " (udec (isa.spu:spu-insn-count cpu))
-                 " reserved line " (hex (isa.spu:spu-llr-ea cpu) 8) " (" (udec (isa.spu:spu-llr-valid cpu)) ")")))))
+                 " reserved line " (hex (isa.spu:spu-llr-ea cpu) 8) " (" (udec (isa.spu:spu-llr-valid cpu)) ")"
+                 " events " (hex (isa.spu:spu-event-stat cpu) 4) " mask " (hex (isa.spu:spu-event-mask cpu) 4)
+                 " decrementer " (hex (isa.spu:spu-dec cpu) 8))))))
 
 ;;; ---- LV2 ------------------------------------------------------------------------------------------
 
