@@ -55,4 +55,28 @@ lv2: sys_get_random_number answers a SplitMix64 sequence seeded with the guest's
 ok random: no bytes
 ok random: 20 bytes
 ok random: 4096 bytes, the sequence goes on
+ok two heaps
+ok malloc and memalign
+lv2: _sys_heap_free of 01000000 (heap 1): no block starts there; nothing is freed
+ok free twice: the second frees nothing, said
+ok the freed place given again
+ok memalign at 256 KiB
+lv2: a block of heap 1, 4026531840 bytes at alignment 16: the main region has no room (262144 bytes in use); it answers 0
+ok no room: 0
+ok a deleted heap's id given again
+ok allocator keeps its callbacks
+ok a sound adapter initialized twice
+ok a graphics adapter
+ok INITIALIZED told: the callback with (arg, event, state)
+ok the callback returns: CELL_OK to the game
+ok a sound adapter past the attribute's most
+ok the graphics adapter set
+ok boot: BOOT_TRANSITION told
+ok boot: then the boot call completed
+ok boot returns CELL_OK to the game
+ok a file cache of 16 bytes
+ok a file cache of 1024 bytes
+ok no configuration: no library
+ok a library of the main region, zeroed
+ok ended: its place given again
 [exit 0]
