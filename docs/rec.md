@@ -123,11 +123,25 @@ write's result is held until the commits), not one per node: a compare
 into a CR field (four CMP + SETcc, the field put in CR) takes 5 of the 8,
 where counting one per node made it 27, and it was never emitted.
 
+A variant that does not fit with each form's operands in the tile's order
+is emitted with them in Sethi and Ullman's order (`writes-order`,
+`*operand-order*`): the operand that needs the most registers, less the
+one it holds after, first, so a deep operand is not computed while the
+leaves before it hold theirs. The PPU's lfs takes 7 of the 8 so, 9 in the
+tile's order. The writes before the stores are tried in the reverse order
+too (`write-orders`): every plan runs before the commits, so their order
+changes only what is held at once (lfsux: 8 with the update of ra first,
+9 after the float). The count, `walk-shared` and `plan-ops` follow the
+same orders; a variant that fits in the tile's and the writes' order is
+emitted in them.
+
 A node kind or a leaf the emitter has no code for (a register no slot
 names) stops the build: it is never emitted as the form it names.
 
 **A subplan computed once.** Where a variant's plans repeat a subplan
-([isel.md](isel.md)), its first occurrence leaves its register pinned
+([isel.md](isel.md)) on one path through their static choices
+(`path-uses`: a subplan in each branch of a choice occurs once, as the
+emitter writes one branch), its first occurrence leaves its register pinned
 (`rec-pin`, `rec-vpin`): no form takes a pinned register as its result (a
 two-address form reads it through a copy) and its temporary is not freed. A
 later occurrence emits nothing and reads that register. The last reader
@@ -137,7 +151,9 @@ translated (one under a static choice), or the value is a write's result,
 which the commits read: it then stays pinned to the instruction's end.
 `shared-temps` counts the registers held that way; a variant that does not
 fit them is emitted as trees, as before, if those fit (`variant-share`,
-`variant-fits-p`), and one that fits only shared (the SPU's shufb: 23
+`variant-fits-p`) and read no guest memory twice (`trees-reread-p`: as trees
+a repeated subplan is computed again, and another thread may store between
+two reads of one load), and one that fits only shared (the SPU's shufb: 23
 forms and 7 constants instead of a tree too wide for the XMM temporaries)
 is native through it. Not shared: a variant with a result in an implicit
 register (`rec-mul-high` takes its operands' registers) or with a write
